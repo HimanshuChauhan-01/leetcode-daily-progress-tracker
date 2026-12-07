@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LeetCode Daily Progress &amp; Contest Ranking</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <script src="/app.js" type="module" defer></script>
+</head>
+<body>
+  <div class="page-wrap">
+    <header class="top-bar">
+      <div class="brand">
+        <div class="brand-mark">LC</div>
+        <div>
+          <div class="title-row">
+            <h1>LeetCode Cohort Panel</h1>
+            <span class="pill-readonly">Live &middot; Public View</span>
+          </div>
+          <p class="header-meta" id="dashboardMeta">Loading today's LeetCode cycle status...</p>
+          <p class="header-countdown" id="istCountdown"></p>
+        </div>
+      </div>
+
+      <div class="view-tabs" role="tablist" aria-label="Panel Views">
+        <button class="view-tab active" data-view="today" role="tab" aria-selected="true">Today's Progress</button>
+        <button class="view-tab" data-view="contest" role="tab" aria-selected="false">Contest Ranking</button>
+      </div>
+    </header>
+
+    <div class="pin-bar">
+      <div class="pin-bar-controls">
+        <label class="pin-label" for="pinStudentSelect">Pin My Name:</label>
+        <select id="pinStudentSelect" class="input pin-select">
+          <option value="">-- Select your name --</option>
+        </select>
+        <button id="clearPinBtn" class="btn btn-secondary btn-sm hidden" type="button">Unpin</button>
+      </div>
+      <div id="pinnedStatusCard" class="pinned-card hidden"></div>
+    </div>
+
+    <div id="refreshProgressWrap" class="progress-banner hidden">
+      <div class="progress-banner-top">
+        <span id="refreshProgressText">Syncing live LeetCode data...</span>
+        <span id="refreshProgressCount">0/0</span>
+      </div>
+      <div class="progress-track">
+        <div id="refreshProgressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <div id="toastBanner" class="toast-banner hidden"></div>
+
+    <!-- View 1: Today's Progress -->
+    <div id="view-today" class="view-pane active">
+      <div id="kpiGrid" class="kpi-grid"></div>
+      <div id="dashboardNotice" class="notice-banner hidden"></div>
+
+      <section class="panel">
+        <div class="panel-header row-between">
+          <h2>Cohort Status Today (LeetCode Day)</h2>
+          <div class="filter-pills" role="group" aria-label="Status Filter">
+            <button class="filter-pill active" data-status="All">All</button>
+            <button class="filter-pill" data-status="Completed">Completed</button>
+            <button class="filter-pill" data-status="Pending">Pending</button>
+            <button class="filter-pill" data-status="Data Unavailable">Unavailable</button>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <input id="tableSearchInput" type="search" class="input" placeholder="Search by participant name..." />
+          <select id="tableSortSelect" class="input">
+            <option value="completed_first">Sort: Completed First</option>
+            <option value="solved_desc">Sort: Questions Solved (High &rarr; Low)</option>
+            <option value="solved_asc">Sort: Questions Solved (Low &rarr; High)</option>
+            <option value="pending_first">Sort: Pending First</option>
+            <option value="username_asc">Sort: Name (A &rarr; Z)</option>
+          </select>
+        </div>
+
+        <div id="progressTableContainer" class="table-scroll"></div>
+        <div id="progressMobileCards" class="mobile-cards"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Today's Progress Charts</h2>
+        <div class="overall-bar-card" id="overallBarCard"></div>
+        <div class="charts-two-col">
+          <div class="chart-card"><div id="pieChart"></div></div>
+          <div class="chart-card"><div id="distChart"></div></div>
+        </div>
+        <div class="chart-card" style="margin-top: 1rem;">
+          <div id="barsChart"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- View 2: Per-Contest Performance & Ranking -->
+    <div id="view-contest" class="view-pane">
+      <section class="panel">
+        <div class="panel-header row-between">
+          <h2>Recent Contests Ranking</h2>
+          <span class="muted-label" id="recentContestMeta">Select a recent LeetCode contest</span>
+        </div>
+
+        <div class="toolbar">
+          <select id="recentContestSelect" class="input"></select>
+          <input id="recentContestSearch" type="search" class="input" placeholder="Filter participant in contest..." />
+        </div>
+
+        <div id="contestParticipationSummary" class="participation-strip"></div>
+        <div id="recentContestPodium" class="podium-grid"></div>
+        <div id="recentContestTable" class="table-scroll"></div>
+        <div id="recentContestMobile" class="mobile-cards"></div>
+        <details id="didNotAttendDetails" class="did-not-attend hidden">
+          <summary id="didNotAttendSummary" class="details-summary"></summary>
+          <div id="didNotAttendList" class="dna-chips"></div>
+        </details>
+      </section>
+    </div>
+
+    <footer class="panel footer-note">
+      <details>
+        <summary class="details-summary">About Today's Count &amp; Contest Ranking</summary>
+        <ul class="notes-list">
+          <li><strong>LeetCode Daily Timing (00:00 UTC / 5:30 AM IST):</strong> Counts distinct Accepted LeetCode submissions in the current LeetCode UTC day, resetting automatically at <strong>5:30 AM IST</strong> (00:00 UTC) when LeetCode resets its daily question. Daily target is <strong>3</strong> distinct questions.</li>
+          <li><strong>Contest Ranking:</strong> Ranks cohort members by how well they performed in each recent LeetCode contest (problems solved, global contest rank, and finish time; best of two IDs when applicable).</li>
+          <li><strong>No Admin Privileges:</strong> This panel is strictly read-only. The cohort roster is fixed and cannot be edited or deleted from the web interface.</li>
+        </ul>
+      </details>
+    </footer>
+  </div>
+</body>
+</html>

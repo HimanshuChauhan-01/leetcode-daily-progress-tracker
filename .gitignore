@@ -1,0 +1,8 @@
+.netlify/
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+data/participants.db
+.env
+sample_participants.csv
