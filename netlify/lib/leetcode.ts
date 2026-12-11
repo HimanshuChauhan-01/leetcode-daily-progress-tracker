@@ -55,6 +55,11 @@ query userDailyProgress($username: String!, $limit: Int!, $year: Int) {
     statusDisplay
     timestamp
   }
+  userProfileUserQuestionProgressV2(userSlug: $username) {
+    numAcceptedQuestions {
+      count
+    }
+  }
 }
 `.trim();
 
@@ -146,6 +151,7 @@ export interface FetchUserResult {
   streak: number | null;
   total_active_days: number | null;
   ranking: number | null;
+  lifetime_solved: number | null;
   api_limit_hit: boolean;
   error_type: "invalid_user" | "rate_limit" | "network" | "api_error" | null;
   error_message: string | null;
@@ -172,6 +178,7 @@ function makeErrorResult(
     streak: null,
     total_active_days: null,
     ranking: null,
+    lifetime_solved: null,
     api_limit_hit: false,
     error_type: errorType,
     error_message: errorMessage,
@@ -298,6 +305,9 @@ export async function fetchUserSubmissions(
           statusDisplay?: string;
           timestamp?: string | number;
         }> | null;
+        userProfileUserQuestionProgressV2?: {
+          numAcceptedQuestions?: Array<{ count?: number }> | null;
+        } | null;
       };
     };
 
@@ -415,6 +425,12 @@ export async function fetchUserSubmissions(
       .sort((a, b) => b.start_time - a.start_time)
       .slice(0, 8);
 
+    const accList = data.userProfileUserQuestionProgressV2?.numAcceptedQuestions;
+    const lifetimeSolved =
+      Array.isArray(accList) && accList.length > 0
+        ? accList.reduce((sum, item) => sum + Number(item.count ?? 0), 0)
+        : null;
+
     return {
       ok: true,
       requested_username: cleaned,
@@ -426,6 +442,7 @@ export async function fetchUserSubmissions(
       streak: matchedUser.userCalendar?.streak ?? null,
       total_active_days: matchedUser.userCalendar?.totalActiveDays ?? null,
       ranking: matchedUser.profile?.ranking ?? null,
+      lifetime_solved: lifetimeSolved,
       api_limit_hit: normalized.length >= RECENT_AC_LIMIT,
       error_type: null,
       error_message: null,

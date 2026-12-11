@@ -116,6 +116,51 @@ function doPost(e) {
     contestSheet.getRange(2, 1, out.length, 8).setValues(out);
   }
 
+  // 6. Update 30-Day Unique tab (non-repeated questions since window start)
+  var thirtySheet = ss.getSheetByName("30-Day Unique");
+  var thirtyRows = payload.thirty_day_rows || [];
+  if (thirtySheet && thirtyRows.length > 0) {
+    var tdOut = [];
+    for (var t = 0; t < thirtyRows.length; t++) {
+      var tr = thirtyRows[t];
+      tdOut.push([
+        tr.rank,
+        tr.name,
+        tr.id_label,
+        tr.start_date,
+        tr.end_date,
+        tr.unique_count,
+        tr.active_days,
+        tr.today_unique_count,
+        tr.problems_preview
+      ]);
+    }
+    thirtySheet.getRange(2, 1, Math.max(thirtySheet.getLastRow(), 2), 9).clearContent();
+    thirtySheet.getRange(2, 1, tdOut.length, 9).setValues(tdOut);
+  }
+
+  // 7. Update Codeforces Contests tab (no ratings)
+  var cfSheet = ss.getSheetByName("Codeforces Contests");
+  var cfRows = payload.cf_rows || [];
+  if (cfSheet && cfRows.length > 0) {
+    var cfOut = [];
+    for (var k = 0; k < cfRows.length; k++) {
+      var cf = cfRows[k];
+      cfOut.push([
+        cf.cohort_rank !== null && cf.cohort_rank !== undefined ? cf.cohort_rank : "—",
+        cf.name,
+        cf.handle,
+        cf.contest_title,
+        cf.problems_solved_label,
+        cf.global_rank_label,
+        cf.points_label,
+        cf.attendance_status
+      ]);
+    }
+    cfSheet.getRange(2, 1, Math.max(cfSheet.getLastRow(), 2), 8).clearContent();
+    cfSheet.getRange(2, 1, cfOut.length, 8).setValues(cfOut);
+  }
+
   return ContentService.createTextOutput(JSON.stringify({ ok: true }))
     .setMimeType(ContentService.MimeType.JSON);
 }

@@ -6,6 +6,7 @@ const PIN_STORAGE_KEY = "lc_pinned_student_key";
 const state = {
   cohort: null,
   activeView: "today",
+  contestPlatform: "leetcode",
   statusFilter: "All",
   selectedContestTitle: "",
   pinnedKey: localStorage.getItem(PIN_STORAGE_KEY) || "",
@@ -31,6 +32,29 @@ function formatIstDisplay(isoStr) {
   return isoStr;
 }
 
+function formatCompactTime(isoStr) {
+  if (!isoStr) return "Syncing...";
+  const ms = Date.parse(isoStr);
+  if (Number.isFinite(ms)) {
+    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    if (diffSec < 60) return "Just now";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  }
+  return formatIstDisplay(isoStr);
+}
+
+function miniBarsHtml(solved, target) {
+  if (solved === null || solved === undefined) return "";
+  const count = Math.max(1, target || 3);
+  const segs = [];
+  const cls = solved >= count ? "on-green" : "on-red";
+  for (let i = 0; i < count; i++) {
+    segs.push(`<span class="mini-seg ${i < solved ? cls : ""}"></span>`);
+  }
+  return `<span class="mini-bars" aria-hidden="true">${segs.join("")}</span>`;
+}
+
 function showToast(message, type = "success") {
   const el = $("toastBanner");
   el.className = `toast-banner ${type}`;
@@ -42,6 +66,7 @@ function showToast(message, type = "success") {
 
 async function apiJson(url, options = {}) {
   const resp = await fetch(url, {
+    cache: "no-store",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
@@ -80,15 +105,32 @@ function formatFinishSeconds(sec) {
   return `${mins}m ${String(rem).padStart(2, "0")}s`;
 }
 
-function updateIstCountdown() {
-  const el = $("istCountdown");
-  if (!el) return;
+function getResetCountdownText() {
   const now = new Date();
   const utcMinsNow = now.getUTCHours() * 60 + now.getUTCMinutes();
   const minsLeft = Math.max(0, 24 * 60 - utcMinsNow);
   const hrsLeft = Math.floor(minsLeft / 60);
   const remMins = minsLeft % 60;
-  el.textContent = `${hrsLeft}h ${remMins}m left before LeetCode reset (5:30 AM IST / 00:00 UTC)`;
+  return `${hrsLeft}h ${remMins}m to reset`;
+}
+
+function renderHeaderMeta() {
+  const metaEl = $("dashboardMeta");
+  if (!metaEl) return;
+  const c = state.cohort;
+  if (!c) {
+    metaEl.textContent = `Resets in ${getResetCountdownText()}`;
+    return;
+  }
+  const fullIst = formatIstDisplay(c.last_global_refresh_ist);
+  metaEl.innerHTML =
+    `<span title="LeetCode UTC Day (resets 5:30 AM IST)">${escapeHtml(c.ist_date)}</span>` +
+    ` &middot; <span title="Daily question resets at 5:30 AM IST / 00:00 UTC">${escapeHtml(getResetCountdownText())}</span>` +
+    ` &middot; <span title="${escapeHtml(fullIst)}">Updated ${escapeHtml(formatCompactTime(c.last_global_refresh_ist))}</span>`;
+}
+
+function updateIstCountdown() {
+  renderHeaderMeta();
 }
 
 function renderPinnedStudent() {
@@ -183,13 +225,22 @@ function renderPinnedStudent() {
         : "Daily target complete!"
       : `${remaining} more question${remaining === 1 ? "" : "s"} to hit today's target`;
 
+  const latestBoard = c.recent_contests_leaderboards?.[0];
+  const latestEntry = latestBoard?.entries?.find((e) => e.name === rec.name);
+  const metaPills = latestEntry
+    ? `<span class="pinned-meta-pill">${escapeHtml(latestBoard.title)}: <strong>${ordinalRank(latestEntry.cohort_rank)}</strong></span>`
+    : "";
+
   cardEl.className = `pinned-card ${rec.status === "Completed" ? "completed" : "pending"}`;
   cardEl.innerHTML = `
     <div>
       <div class="pinned-title"><a class="user-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(rec.name)}</a> &mdash; ${rec.questions_solved}/${rec.target} Solved Today</div>
       <div class="pinned-sub">${escapeHtml(cue)}</div>
     </div>
-    ${statusBadgeHtml(rec.status, rec.is_incomplete)}
+    <div class="pinned-right">
+      ${metaPills}
+      ${statusBadgeHtml(rec.status, rec.is_incomplete)}
+    </div>
   `;
 }
 
@@ -198,32 +249,34 @@ function renderKpiCards(summary, target) {
   const completed = summary.completed_count ?? 0;
   const pending = summary.pending_count ?? 0;
   const unavailable = summary.unavailable_count ?? 0;
-  const pct = Number(summary.completion_percentage ?? 0).toFixed(1);
+  const pctNum = Math.min(Math.max(Number(summary.completion_percentage ?? 0), 0), 100);
+  const pct = pctNum.toFixed(1);
   const pendingSub =
     unavailable > 0
       ? `Fewer than ${target} questions (${unavailable} unavailable)`
       : `Fewer than ${target} questions`;
 
   $("kpiGrid").innerHTML = `
-    <div class="kpi-card">
+    <div class="kpi-card kpi-accent-blue">
       <div class="kpi-label">Total Cohort</div>
       <div class="kpi-value">${total}</div>
       <div class="kpi-sub">Registered students</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-accent-green">
       <div class="kpi-label">Completed Today</div>
       <div class="kpi-value kpi-green">${completed}</div>
       <div class="kpi-sub">Solved ${target}+ distinct questions</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-accent-red">
       <div class="kpi-label">Pending Today</div>
       <div class="kpi-value kpi-red">${pending}</div>
       <div class="kpi-sub">${escapeHtml(pendingSub)}</div>
     </div>
-    <div class="kpi-card">
+    <div class="kpi-card kpi-accent-blue">
       <div class="kpi-label">Overall Completion</div>
       <div class="kpi-value kpi-blue">${pct}%</div>
       <div class="kpi-sub">${completed} of ${total} completed today</div>
+      <div class="kpi-mini-track"><div class="kpi-mini-fill" style="width:${pctNum}%"></div></div>
     </div>
   `;
 }
@@ -297,12 +350,19 @@ function renderProgressTable() {
     if (!r.solved_problems || r.solved_problems.length === 0) {
       return `<span class="muted-label">No accepted problems today</span>`;
     }
-    let out = r.solved_problems
+    const maxShow = 4;
+    const chips = r.solved_problems
+      .slice(0, maxShow)
       .map(
         (p) =>
           `<a class="problem-chip" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" title="Solved at ${escapeHtml(p.ist_time)} IST">${escapeHtml(p.title)}</a>`
       )
       .join("");
+    const extra =
+      r.solved_problems.length > maxShow
+        ? `<span class="more-chip" title="${escapeHtml(r.solved_problems.slice(maxShow).map((p) => p.title).join(", "))}">+${r.solved_problems.length - maxShow} more</span>`
+        : "";
+    let out = `<div class="problem-chips">${chips}${extra}</div>`;
     if (r.error_message) {
       out += `<div class="muted-label" style="margin-top:4px;">Note: ${escapeHtml(r.error_message)}</div>`;
     }
@@ -312,18 +372,18 @@ function renderProgressTable() {
   const bodyHtml = rows
     .map((r, idx) => {
       const profileUrl = `https://leetcode.com/u/${encodeURIComponent(r.username)}/`;
-      const solvedText = r.questions_solved === null ? "N/A" : String(r.questions_solved);
+      const solvedText = r.questions_solved === null ? "N/A" : `${r.questions_solved}/${r.target}`;
       const solvedCol = buildSolvedHtml(r);
       const displayName = r.name || r.username;
+      const fullIst = formatIstDisplay(r.last_updated_ist);
       return `
         <tr>
           <td class="num-cell" style="color: var(--muted);">${idx + 1}</td>
           <td><a class="user-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayName)}</a></td>
-          <td class="num-cell"><strong>${solvedText}</strong></td>
-          <td class="num-cell" style="color: var(--muted);">${r.target}</td>
+          <td class="num-cell"><div class="solved-cell">${miniBarsHtml(r.questions_solved, r.target)}<strong>${solvedText}</strong></div></td>
           <td>${statusBadgeHtml(r.status, r.is_incomplete)}</td>
           <td>${solvedCol}</td>
-          <td class="muted-label" style="white-space:nowrap;">${escapeHtml(formatIstDisplay(r.last_updated_ist))}</td>
+          <td class="muted-label" style="white-space:nowrap;" title="${escapeHtml(fullIst)}">${escapeHtml(formatCompactTime(r.last_updated_ist))}</td>
         </tr>
       `;
     })
@@ -336,10 +396,9 @@ function renderProgressTable() {
           <th class="num-cell">#</th>
           <th>Participant Name</th>
           <th class="num-cell">Solved Today</th>
-          <th class="num-cell">Target</th>
           <th>Status</th>
           <th>Questions Solved Today</th>
-          <th>Last Updated</th>
+          <th>Updated</th>
         </tr>
       </thead>
       <tbody>${bodyHtml}</tbody>
@@ -567,7 +626,7 @@ function renderCharts() {
       },
       xaxis: {
         title: {
-          text: isMobile ? "Solved Today (IST)" : "Distinct Accepted Questions Today (IST)",
+          text: isMobile ? "Solved Today (LC Day)" : "Distinct Accepted Questions (LeetCode Day)",
           font: { size: isMobile ? 11 : 12, color: "#475569" },
         },
         gridcolor: "#E2E8F0",
@@ -604,7 +663,151 @@ function renderCharts() {
   );
 }
 
+function renderCodeforcesContests() {
+  const c = state.cohort;
+  if (!c) return;
+  const list = c.codeforces_contests_leaderboards || [];
+  const selectEl = $("recentContestSelect");
+  const stripEl = $("contestParticipationSummary");
+  const podiumEl = $("recentContestPodium");
+  const tableEl = $("recentContestTable");
+  const mobileEl = $("recentContestMobile");
+  const dnaDetails = $("didNotAttendDetails");
+  const dnaSummary = $("didNotAttendSummary");
+  const dnaList = $("didNotAttendList");
+
+  if (list.length === 0) {
+    selectEl.innerHTML = `<option value="">No Codeforces contests loaded yet</option>`;
+    $("recentContestMeta").textContent = "No finished Codeforces contests found for cohort handles";
+    stripEl.innerHTML = "";
+    podiumEl.innerHTML = "";
+    tableEl.innerHTML = `<div class="empty-state">No Codeforces contest participation recorded yet.</div>`;
+    mobileEl.innerHTML = tableEl.innerHTML;
+    dnaDetails.classList.add("hidden");
+    return;
+  }
+
+  if (!state.selectedContestTitle || !list.some((item) => item.title === state.selectedContestTitle)) {
+    state.selectedContestTitle = list[0].title;
+  }
+
+  selectEl.innerHTML = list
+    .map(
+      (item, idx) =>
+        `<option value="${escapeHtml(item.title)}" ${
+          item.title === state.selectedContestTitle ? "selected" : ""
+        }>${escapeHtml(item.title)}${idx === 0 ? " (Latest)" : ""} — ${escapeHtml(item.ist_date)} (${item.attended_count}/${item.total_with_handle})</option>`
+    )
+    .join("");
+
+  const active = list.find((item) => item.title === state.selectedContestTitle) || list[0];
+  const totalHandles = active.total_with_handle || active.attended_count;
+  const attendedCount = active.attended_count ?? active.entries.length;
+  const notAttended = active.not_attended || [];
+  const dnaCount = notAttended.length;
+  const partPct = totalHandles > 0 ? ((attendedCount / totalHandles) * 100).toFixed(1) : "0.0";
+
+  $("recentContestMeta").textContent = `${active.ist_date} (IST) · Official Codeforces Standings`;
+  stripEl.innerHTML = `
+    <div class="part-stat"><div class="part-stat-label">Attended</div><div class="part-stat-val" style="color: var(--green);">${attendedCount} / ${totalHandles}</div></div>
+    <div class="part-stat"><div class="part-stat-label">Did Not Attend</div><div class="part-stat-val" style="color: var(--red);">${dnaCount}</div></div>
+    <div class="part-stat"><div class="part-stat-label">Participation</div><div class="part-stat-val" style="color: var(--primary);">${partPct}%</div></div>
+  `;
+
+  if (notAttended.length > 0) {
+    dnaDetails.classList.remove("hidden");
+    dnaSummary.textContent = `Did Not Attend (${notAttended.length})`;
+    dnaList.innerHTML = notAttended
+      .map((m) => `<a class="dna-chip" href="https://codeforces.com/profile/${encodeURIComponent(m.handle)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.name)}</a>`)
+      .join("");
+  } else {
+    dnaDetails.classList.add("hidden");
+  }
+
+  podiumEl.innerHTML = active.entries
+    .slice(0, 3)
+    .map((entry) => {
+      const profileUrl = `https://codeforces.com/profile/${encodeURIComponent(entry.handle)}`;
+      return `
+        <div class="podium-card podium-card-${entry.cohort_rank}">
+          <div class="podium-place">${ordinalRank(entry.cohort_rank)} Place</div>
+          <div class="podium-name"><a class="user-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(entry.name)}</a></div>
+          <div class="podium-meta">Solved <strong>${entry.problems_solved}/${entry.total_problems}</strong> &middot; Rank <strong>#${entry.global_rank.toLocaleString()}</strong> &middot; Points <strong>${entry.points}</strong></div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const q = $("recentContestSearch").value.trim().toLowerCase();
+  const rows = active.entries.filter(
+    (e) => !q || e.name.toLowerCase().includes(q) || e.handle.toLowerCase().includes(q)
+  );
+  if (rows.length === 0) {
+    const empty = `<div class="empty-state">No participants match your filter in this contest.</div>`;
+    tableEl.innerHTML = empty;
+    mobileEl.innerHTML = empty;
+    return;
+  }
+
+  tableEl.innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Cohort Rank</th>
+          <th>Participant Name</th>
+          <th class="num-cell">Solved</th>
+          <th class="num-cell">CF Rank</th>
+          <th class="num-cell">Points</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows
+          .map((e) => {
+            const profileUrl = `https://codeforces.com/profile/${encodeURIComponent(e.handle)}`;
+            const extraCls = e.cohort_rank <= 3 ? `rank-${e.cohort_rank}` : "";
+            return `
+              <tr>
+                <td><span class="rank-pill ${extraCls}">${ordinalRank(e.cohort_rank)}</span></td>
+                <td><a class="user-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.name)}</a></td>
+                <td class="num-cell"><strong>${e.problems_solved}/${e.total_problems}</strong></td>
+                <td class="num-cell">#${e.global_rank.toLocaleString()}</td>
+                <td class="num-cell">${e.points}</td>
+              </tr>
+            `;
+          })
+          .join("")}
+      </tbody>
+    </table>
+  `;
+
+  mobileEl.innerHTML = rows
+    .map((e) => {
+      const profileUrl = `https://codeforces.com/profile/${encodeURIComponent(e.handle)}`;
+      const extraCls = e.cohort_rank <= 3 ? `rank-${e.cohort_rank}` : "";
+      return `
+        <div class="mobile-user-card">
+          <div class="mobile-card-top">
+            <div class="mobile-card-name">
+              <span class="rank-pill ${extraCls}">${ordinalRank(e.cohort_rank)}</span>
+              <a class="user-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(e.name)}</a>
+            </div>
+            <div class="mobile-card-right">
+              <span class="mobile-score-pill">${e.problems_solved}/${e.total_problems}</span>
+              <span class="mobile-score-pill">#${e.global_rank.toLocaleString()}</span>
+            </div>
+          </div>
+          <div class="mobile-card-foot">Points: ${e.points}</div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
 function renderRecentContests() {
+  if (state.contestPlatform === "codeforces") {
+    renderCodeforcesContests();
+    return;
+  }
   const c = state.cohort;
   if (!c) return;
 
@@ -797,11 +1000,7 @@ function renderAll() {
   const c = state.cohort;
   if (!c) return;
 
-  $("dashboardMeta").innerHTML =
-    `LeetCode Day: <strong>${escapeHtml(c.ist_date)} (UTC &middot; resets 5:30 AM IST)</strong> &nbsp;|&nbsp; ` +
-    `Daily Target: <strong>${c.target} questions</strong> &nbsp;|&nbsp; ` +
-    `Last Updated: <strong>${escapeHtml(formatIstDisplay(c.last_global_refresh_ist))}</strong>`;
-
+  renderHeaderMeta();
   renderKpiCards(c.summary, c.target);
 
   const notices = [];
@@ -880,8 +1079,20 @@ async function autoSyncStaleUsers(targets) {
   }
 }
 
+function toggleMobileMenu(forceState) {
+  const btn = $("mobileMenuBtn");
+  const nav = $("viewTabsNav");
+  if (!btn || !nav) return;
+  const open = typeof forceState === "boolean" ? forceState : !nav.classList.contains("is-open");
+  nav.classList.toggle("is-open", open);
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+  btn.querySelector(".menu-icon-open")?.classList.toggle("hidden", open);
+  btn.querySelector(".menu-icon-close")?.classList.toggle("hidden", !open);
+}
+
 function setActiveView(viewName) {
   state.activeView = viewName;
+  toggleMobileMenu(false);
   document.querySelectorAll(".view-tab").forEach((btn) => {
     const active = btn.dataset.view === viewName;
     btn.classList.toggle("active", active);
@@ -898,8 +1109,36 @@ function setActiveView(viewName) {
 }
 
 function wireEvents() {
+  $("mobileMenuBtn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    toggleMobileMenu();
+  });
+
+  document.addEventListener("click", (e) => {
+    const nav = $("viewTabsNav");
+    const btn = $("mobileMenuBtn");
+    if (!nav || !btn || !nav.classList.contains("is-open")) return;
+    if (!nav.contains(e.target) && !btn.contains(e.target)) {
+      toggleMobileMenu(false);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") toggleMobileMenu(false);
+  });
+
   document.querySelectorAll(".view-tab").forEach((btn) => {
     btn.addEventListener("click", () => setActiveView(btn.dataset.view));
+  });
+
+  document.querySelectorAll(".platform-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.contestPlatform = btn.dataset.platform;
+      state.selectedContestTitle = "";
+      document.querySelectorAll(".platform-pill").forEach((p) => p.classList.toggle("active", p === btn));
+      renderRecentContests();
+      renderPinnedStudent();
+    });
   });
 
   $("pinStudentSelect").addEventListener("change", (e) => {
@@ -924,12 +1163,20 @@ function wireEvents() {
   });
   $("recentContestSearch").addEventListener("input", renderRecentContests);
 
-  document.querySelectorAll(".filter-pill").forEach((pill) => {
+  document.querySelectorAll("#view-today .filter-pill[data-status]").forEach((pill) => {
     pill.addEventListener("click", () => {
       state.statusFilter = pill.dataset.status;
-      document.querySelectorAll(".filter-pill").forEach((p) => p.classList.toggle("active", p === pill));
+      document
+        .querySelectorAll("#view-today .filter-pill[data-status]")
+        .forEach((p) => p.classList.toggle("active", p === pill));
       renderProgressTable();
     });
+  });
+
+  $("fullBarsDetails")?.addEventListener("toggle", () => {
+    if ($("fullBarsDetails").open && state.cohort) {
+      setTimeout(() => renderCharts(), 40);
+    }
   });
 
   let resizeTimer;
@@ -944,6 +1191,15 @@ function wireEvents() {
 document.addEventListener("DOMContentLoaded", async () => {
   updateIstCountdown();
   setInterval(updateIstCountdown, 30000);
+  setInterval(async () => {
+    if (state.isSyncing) return;
+    try {
+      state.cohort = await apiJson("/api/state");
+      renderAll();
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, 60000);
   wireEvents();
   try {
     state.cohort = await apiJson("/api/state");

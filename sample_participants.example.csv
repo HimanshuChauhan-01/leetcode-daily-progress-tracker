@@ -1,4 +1,4 @@
-Name,ID,AltID
-Student One,example_user1,
-Student Two,example_user2,example_user2_alt
-Student Three,example_user3,
+Name,ID,AltID,CF
+Student One,example_user1,,cf_user1
+Student Two,example_user2,example_user2_alt,cf_user2
+Student Three,example_user3,,

@@ -3,6 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
+  buildCodeforcesLeaderboardFromRows,
+} from "../netlify/lib/codeforces.ts";
+import {
   COHORT_KEY_MAP,
   DAILY_TARGET,
   FIXED_COHORT,
@@ -18,17 +21,23 @@ import {
 import { fetchUserSubmissions } from "../netlify/lib/leetcode.ts";
 import {
   buildRecentContestLeaderboards,
+  buildThirtyDayUniqueLeaderboard,
   pickBestContestProfile,
   pickBestSnapshot,
 } from "../netlify/lib/store.ts";
 
-test("parseCohortCsv and FIXED_COHORT parse three-column Name,ID,AltID CSV", () => {
+test("parseCohortCsv and FIXED_COHORT parse four-column Name,ID,AltID,CF CSV", () => {
   const sampleParsed = parseCohortCsv(
-    "Name,ID,AltID\nStudent One,example_user1,\nStudent Two,example_user2,example_user2_alt\n"
+    "Name,ID,AltID,CF\nStudent One,example_user1,,cf_one\nStudent Two,example_user2,example_user2_alt,cf_two\n"
   );
   assert.deepEqual(sampleParsed, [
-    { name: "Student One", username: "example_user1" },
-    { name: "Student Two", username: "example_user2", alt_usernames: ["example_user2_alt"] },
+    { name: "Student One", username: "example_user1", cf_handle: "cf_one" },
+    {
+      name: "Student Two",
+      username: "example_user2",
+      alt_usernames: ["example_user2_alt"],
+      cf_handle: "cf_two",
+    },
   ]);
 
   const csvPath = path.resolve(process.cwd(), "sample_participants.csv");
@@ -332,8 +341,84 @@ test("LeetCode GraphQL client handles valid and invalid users", async () => {
   assert.equal(valid.ok, true);
   assert.equal(valid.canonical_username, "lee215");
   assert.ok(Array.isArray(valid.recent_ac_submissions));
+  assert.equal(typeof valid.lifetime_solved, "number");
 
   const invalid = await fetchUserSubmissions("this_user_does_not_exist_999888777");
   assert.equal(invalid.ok, false);
   assert.equal(invalid.error_type, "invalid_user");
+});
+
+test("buildThirtyDayUniqueLeaderboard counts only first-time solves, excluding repeats and prior problems", () => {
+  const cohort = [
+    { name: "Alice", username: "a1", alt_usernames: ["a2"] },
+    { name: "Bob", username: "b1" },
+  ];
+  const day1 = Math.floor(Date.parse("2026-12-10T06:00:00Z") / 1000);
+  const day2 = Math.floor(Date.parse("2026-12-11T06:00:00Z") / 1000);
+  const beforeStart = Math.floor(Date.parse("2026-12-09T23:59:59Z") / 1000);
+
+  const acMap = new Map([
+    [
+      "a1",
+      {
+        s0: { submission_id: "s0", title: "Old Problem", title_slug: "old-problem", timestamp_utc: beforeStart, ist_date: "2026-12-09", ist_time: "05:00:00" },
+        s0_repeat: { submission_id: "s0r", title: "Old Problem", title_slug: "old-problem", timestamp_utc: day2 + 300, ist_date: "2026-12-11", ist_time: "11:35:00" },
+        s1: { submission_id: "s1", title: "Two Sum", title_slug: "two-sum", timestamp_utc: day1, ist_date: "2026-12-10", ist_time: "11:30:00" },
+        s2: { submission_id: "s2", title: "Two Sum", title_slug: "two-sum", timestamp_utc: day2, ist_date: "2026-12-11", ist_time: "11:30:00" },
+        s_lifetime_repeat: { submission_id: "slr", title: "Ancient Problem", title_slug: "ancient-problem", timestamp_utc: day2 + 400, ist_date: "2026-12-11", ist_time: "11:36:00", is_repeat: true },
+      },
+    ],
+    [
+      "a2",
+      {
+        s3: { submission_id: "s3", title: "Two Sum", title_slug: "two-sum", timestamp_utc: day2 + 60, ist_date: "2026-12-11", ist_time: "11:31:00" },
+        s4: { submission_id: "s4", title: "3Sum", title_slug: "3sum", timestamp_utc: day2 + 120, ist_date: "2026-12-11", ist_time: "11:32:00" },
+      },
+    ],
+    [
+      "b1",
+      {
+        s5: { submission_id: "s5", title: "Valid Parentheses", title_slug: "valid-parentheses", timestamp_utc: day1, ist_date: "2026-12-10", ist_time: "11:30:00" },
+        s6: { submission_id: "s6", title: "Valid Parentheses", title_slug: "valid-parentheses", timestamp_utc: day2, ist_date: "2026-12-11", ist_time: "11:30:00" },
+      },
+    ],
+  ]);
+
+  const res = buildThirtyDayUniqueLeaderboard(cohort, acMap, "2026-12-10", 30, "2026-12-11");
+  assert.equal(res.start_date, "2026-12-10");
+  assert.equal(res.end_date, "2027-01-08");
+  // Alice: Two Sum (day1) + 3Sum (day2) = 2; Old Problem & Ancient Problem & Two Sum repeat excluded
+  assert.equal(res.entries[0].name, "Alice");
+  assert.equal(res.entries[0].unique_count, 2);
+  assert.equal(res.entries[0].today_unique_count, 1);
+  assert.equal(res.entries[0].active_days, 2);
+  // Bob: Valid Parentheses solved only on day1, re-submitted on day2 -> 1 total, 0 today, 1 active day
+  assert.equal(res.entries[1].name, "Bob");
+  assert.equal(res.entries[1].unique_count, 1);
+  assert.equal(res.entries[1].today_unique_count, 0);
+  assert.equal(res.entries[1].active_days, 1);
+});
+
+test("buildCodeforcesLeaderboardFromRows matches handles case-insensitively and omits ratings", () => {
+  const cohort = [
+    { name: "Alice", username: "a1", cf_handle: "AliceCF" },
+    { name: "Bob", username: "b1", cf_handle: "BobCF" },
+    { name: "Carol", username: "c1" },
+  ];
+  const rows = [
+    { rank: 1500, points: 1200, penalty: 10, party: { members: [{ handle: "bobcf" }] }, problemResults: [{ points: 500 }, { points: 700 }] },
+    { rank: 2200, points: 900, penalty: 20, party: { members: [{ handle: "AliceCF" }] }, problemResults: [{ points: 500 }, { points: 0 }] },
+  ];
+  const board = buildCodeforcesLeaderboardFromRows(
+    { id: 2294, name: "Codeforces Round 1139 (Div. 2)", start_time: 1796481300 },
+    6,
+    rows,
+    cohort
+  );
+  assert.equal(board.total_with_handle, 2);
+  assert.equal(board.attended_count, 2);
+  assert.equal(board.entries[0].name, "Bob");
+  assert.equal(board.entries[0].problems_solved, 2);
+  assert.equal(board.entries[1].name, "Alice");
+  assert.equal(board.not_attended.length, 0);
 });

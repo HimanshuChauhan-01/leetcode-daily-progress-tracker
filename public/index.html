@@ -11,19 +11,39 @@
 <body>
   <div class="page-wrap">
     <header class="top-bar">
-      <div class="brand">
-        <div class="brand-mark">LC</div>
-        <div>
-          <div class="title-row">
-            <h1>LeetCode Cohort Panel</h1>
-            <span class="pill-readonly">Live &middot; Public View</span>
+      <div class="top-bar-head">
+        <div class="brand">
+          <div class="brand-mark">LC</div>
+          <div>
+            <div class="title-row">
+              <h1>LeetCode Cohort</h1>
+              <span class="live-dot" title="Live cohort status" aria-hidden="true"></span>
+            </div>
+            <p class="header-meta" id="dashboardMeta">Loading...</p>
           </div>
-          <p class="header-meta" id="dashboardMeta">Loading today's LeetCode cycle status...</p>
-          <p class="header-countdown" id="istCountdown"></p>
         </div>
+
+        <button
+          id="mobileMenuBtn"
+          class="mobile-menu-btn"
+          type="button"
+          aria-expanded="false"
+          aria-controls="viewTabsNav"
+          aria-label="Toggle navigation menu"
+        >
+          <svg class="menu-icon-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+          <svg class="menu-icon-close hidden" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+          </svg>
+        </button>
       </div>
 
-      <div class="view-tabs" role="tablist" aria-label="Panel Views">
+      <div id="viewTabsNav" class="view-tabs" role="tablist" aria-label="Panel Views">
         <button class="view-tab active" data-view="today" role="tab" aria-selected="true">Today's Progress</button>
         <button class="view-tab" data-view="contest" role="tab" aria-selected="false">Contest Ranking</button>
       </div>
@@ -31,7 +51,7 @@
 
     <div class="pin-bar">
       <div class="pin-bar-controls">
-        <label class="pin-label" for="pinStudentSelect">Pin My Name:</label>
+        <label class="pin-label" for="pinStudentSelect">Pin My Name</label>
         <select id="pinStudentSelect" class="input pin-select">
           <option value="">-- Select your name --</option>
         </select>
@@ -54,22 +74,26 @@
 
     <!-- View 1: Today's Progress -->
     <div id="view-today" class="view-pane active">
-      <div id="kpiGrid" class="kpi-grid"></div>
+      <div id="kpiGrid" class="kpi-grid">
+        <div class="kpi-card kpi-accent-blue"><div class="skeleton-line sm"></div><div class="skeleton-line lg"></div></div>
+        <div class="kpi-card kpi-accent-green"><div class="skeleton-line sm"></div><div class="skeleton-line lg"></div></div>
+        <div class="kpi-card kpi-accent-red"><div class="skeleton-line sm"></div><div class="skeleton-line lg"></div></div>
+        <div class="kpi-card kpi-accent-blue"><div class="skeleton-line sm"></div><div class="skeleton-line lg"></div></div>
+      </div>
       <div id="dashboardNotice" class="notice-banner hidden"></div>
 
       <section class="panel">
         <div class="panel-header row-between">
-          <h2>Cohort Status Today (LeetCode Day)</h2>
+          <h2>Cohort Status Today</h2>
           <div class="filter-pills" role="group" aria-label="Status Filter">
             <button class="filter-pill active" data-status="All">All</button>
             <button class="filter-pill" data-status="Completed">Completed</button>
             <button class="filter-pill" data-status="Pending">Pending</button>
-            <button class="filter-pill" data-status="Data Unavailable">Unavailable</button>
           </div>
         </div>
 
         <div class="toolbar">
-          <input id="tableSearchInput" type="search" class="input" placeholder="Search by participant name..." />
+          <input id="tableSearchInput" type="search" class="input" placeholder="Search by participant name or username..." />
           <select id="tableSortSelect" class="input">
             <option value="completed_first">Sort: Completed First</option>
             <option value="solved_desc">Sort: Questions Solved (High &rarr; Low)</option>
@@ -84,15 +108,21 @@
       </section>
 
       <section class="panel">
-        <h2>Today's Progress Charts</h2>
+        <div class="row-between">
+          <h2>Today's Analytics</h2>
+          <span class="muted-label">Auto-updates every 60s</span>
+        </div>
         <div class="overall-bar-card" id="overallBarCard"></div>
         <div class="charts-two-col">
           <div class="chart-card"><div id="pieChart"></div></div>
           <div class="chart-card"><div id="distChart"></div></div>
         </div>
-        <div class="chart-card" style="margin-top: 1rem;">
-          <div id="barsChart"></div>
-        </div>
+        <details class="chart-collapse" id="fullBarsDetails">
+          <summary class="details-summary">View Full Cohort Bar Chart</summary>
+          <div class="chart-card" style="margin-top: 0.75rem;">
+            <div id="barsChart"></div>
+          </div>
+        </details>
       </section>
     </div>
 
@@ -100,8 +130,14 @@
     <div id="view-contest" class="view-pane">
       <section class="panel">
         <div class="panel-header row-between">
-          <h2>Recent Contests Ranking</h2>
-          <span class="muted-label" id="recentContestMeta">Select a recent LeetCode contest</span>
+          <div>
+            <h2>Recent Contests Ranking</h2>
+            <p class="panel-sub" id="recentContestMeta">Select a recent contest</p>
+          </div>
+          <div class="filter-pills" id="contestPlatformTabs" role="group" aria-label="Contest Platform">
+            <button class="filter-pill platform-pill active" data-platform="leetcode" type="button">LeetCode</button>
+            <button class="filter-pill platform-pill" data-platform="codeforces" type="button">Codeforces</button>
+          </div>
         </div>
 
         <div class="toolbar">
@@ -125,8 +161,8 @@
         <summary class="details-summary">About Today's Count &amp; Contest Ranking</summary>
         <ul class="notes-list">
           <li><strong>LeetCode Daily Timing (00:00 UTC / 5:30 AM IST):</strong> Counts distinct Accepted LeetCode submissions in the current LeetCode UTC day, resetting automatically at <strong>5:30 AM IST</strong> (00:00 UTC) when LeetCode resets its daily question. Daily target is <strong>3</strong> distinct questions.</li>
-          <li><strong>Contest Ranking:</strong> Ranks cohort members by how well they performed in each recent LeetCode contest (problems solved, global contest rank, and finish time; best of two IDs when applicable).</li>
-          <li><strong>No Admin Privileges:</strong> This panel is strictly read-only. The cohort roster is fixed and cannot be edited or deleted from the web interface.</li>
+          <li><strong>Contest Ranking:</strong> Ranks cohort members by performance in each recent LeetCode or Codeforces contest (solved count, rank/score, and finish time; best of two IDs when applicable, no ratings shown).</li>
+          <li><strong>No Admin Privileges:</strong> Strictly read-only public panel. Pinning your name saves only in your browser.</li>
         </ul>
       </details>
     </footer>

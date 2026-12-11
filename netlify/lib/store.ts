@@ -12,6 +12,10 @@ import {
   type CohortMember,
 } from "./cohort.ts";
 import {
+  fetchCodeforcesLeaderboards,
+  type CodeforcesContestLeaderboard,
+} from "./codeforces.ts";
+import {
   getIstNowIso,
   getLeetCodeDayBoundsUtc,
   getLeetCodeTodayStr,
@@ -38,6 +42,7 @@ export interface StoredSubmission {
   timestamp_utc: number;
   ist_date: string;
   ist_time: string;
+  is_repeat?: boolean;
 }
 
 export interface SolvedProblem {
@@ -248,14 +253,31 @@ export async function applyFetchResult(
   const canonical = result.canonical_username || displayFallback;
   const subsKey = `user_subs/${ukey}`;
   const allSubsKey = `user_all_subs/${ukey}`;
-  const [storedMapRaw, storedAllRaw] = await Promise.all([
+  const lifetimeKey = `user_lifetime/${ukey}`;
+  const [storedMapRaw, storedAllRaw, prevLifetimeRaw] = await Promise.all([
     store.get(subsKey, { type: "json" }),
     store.get(allSubsKey, { type: "json" }),
+    store.get(lifetimeKey, { type: "json" }),
   ]);
   const storedMap = (storedMapRaw as Record<string, StoredSubmission> | null) ?? {};
   const storedAllMap = (storedAllRaw as Record<string, RecentSubmissionRaw> | null) ?? {};
+  const prevLifetime = prevLifetimeRaw as {
+    last_total?: number | null;
+    last_checked_utc?: number;
+  } | null;
+
+  const noLifetimeIncrease =
+    result.lifetime_solved !== null &&
+    typeof prevLifetime?.last_total === "number" &&
+    result.lifetime_solved <= prevLifetime.last_total;
 
   for (const s of result.recent_ac_submissions) {
+    const existing = storedMap[s.submission_id];
+    const isNewSincePrevCheck =
+      !existing &&
+      typeof prevLifetime?.last_checked_utc === "number" &&
+      s.timestamp_utc > prevLifetime.last_checked_utc;
+
     storedMap[s.submission_id] = {
       submission_id: s.submission_id,
       title: s.title,
@@ -263,6 +285,7 @@ export async function applyFetchResult(
       timestamp_utc: s.timestamp_utc,
       ist_date: utcSecondsToLeetCodeDateStr(s.timestamp_utc),
       ist_time: utcSecondsToIstTimeStr(s.timestamp_utc),
+      is_repeat: existing?.is_repeat || (noLifetimeIncrease && isNewSincePrevCheck ? true : undefined),
     };
   }
   for (const s of result.recent_submissions ?? []) {
@@ -274,9 +297,20 @@ export async function applyFetchResult(
     .slice(0, 120);
   const prunedAllMap = Object.fromEntries(prunedAllEntries.map((s) => [s.submission_id, s]));
 
+  const latestTs =
+    result.recent_ac_submissions.length > 0
+      ? Math.max(...result.recent_ac_submissions.map((s) => s.timestamp_utc))
+      : Math.floor(Date.now() / 1000);
+
   await Promise.all([
     store.setJSON(subsKey, storedMap),
     store.setJSON(allSubsKey, prunedAllMap),
+    result.lifetime_solved !== null
+      ? store.setJSON(lifetimeKey, {
+          last_total: result.lifetime_solved,
+          last_checked_utc: Math.max(prevLifetime?.last_checked_utc ?? 0, latestTs),
+        })
+      : Promise.resolve(),
     saveContestProfile(ukey, result.contest_ranking, result.recent_contests ?? [], nowIso),
   ]);
 
@@ -427,6 +461,152 @@ export interface RecentContestLeaderboard {
   attended_count: number;
   entries: RecentContestLeaderboardEntry[];
   not_attended: Array<{ name: string; username: string }>;
+}
+
+export const THIRTY_DAY_START_DATE = "2026-12-10";
+export const THIRTY_DAY_WINDOW_DAYS = 30;
+
+export interface ThirtyDayUniqueEntry {
+  rank: number;
+  name: string;
+  username: string;
+  id_label: string;
+  unique_count: number;
+  active_days: number;
+  today_unique_count: number;
+  problems: Array<{ title: string; title_slug: string; url: string; lc_date: string }>;
+}
+
+export interface ThirtyDayUniqueSummary {
+  start_date: string;
+  end_date: string;
+  window_days: number;
+  days_elapsed: number;
+  days_remaining: number;
+  entries: ThirtyDayUniqueEntry[];
+}
+
+function addDaysToUtcDate(dateStr: string, days: number): string {
+  const ms = Date.parse(`${dateStr}T00:00:00Z`) + days * 86400 * 1000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function buildThirtyDayUniqueLeaderboard(
+  cohort: readonly CohortMember[],
+  acSubsByKey: Map<string, Record<string, StoredSubmission> | null>,
+  startDate: string = THIRTY_DAY_START_DATE,
+  windowDays: number = THIRTY_DAY_WINDOW_DAYS,
+  todayDate: string = getLeetCodeTodayStr()
+): ThirtyDayUniqueSummary {
+  const endDate = addDaysToUtcDate(startDate, windowDays - 1);
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayDate}T00:00:00Z`);
+  const rawElapsed = Math.floor((todayMs - startMs) / (86400 * 1000)) + 1;
+  const daysElapsed = Math.max(1, Math.min(windowDays, rawElapsed));
+  const daysRemaining = Math.max(0, windowDays - daysElapsed);
+
+  const rawRows: Array<Omit<ThirtyDayUniqueEntry, "rank">> = [];
+
+  for (const member of cohort) {
+    const ids = getMemberUsernames(member);
+    const priorSlugs = new Set<string>();
+
+    // Pass 1: exclude any problem already solved before the 30-day window or flagged as a repeat
+    for (const id of ids) {
+      const subs = acSubsByKey.get(id.toLowerCase());
+      if (!subs) continue;
+      for (const s of Object.values(subs)) {
+        const lcDate = utcSecondsToLeetCodeDateStr(s.timestamp_utc);
+        if (lcDate < startDate || s.is_repeat) {
+          priorSlugs.add(s.title_slug);
+        }
+      }
+    }
+
+    const seenSlugs = new Map<
+      string,
+      { title: string; title_slug: string; url: string; lc_date: string; ts: number }
+    >();
+
+    // Pass 2: keep only the earliest first-time solve for each distinct problem in [startDate .. endDate]
+    for (const id of ids) {
+      const subs = acSubsByKey.get(id.toLowerCase());
+      if (!subs) continue;
+      for (const s of Object.values(subs)) {
+        if (s.is_repeat || priorSlugs.has(s.title_slug)) continue;
+        const lcDate = utcSecondsToLeetCodeDateStr(s.timestamp_utc);
+        if (lcDate < startDate || lcDate > endDate) continue;
+        const existing = seenSlugs.get(s.title_slug);
+        if (!existing || s.timestamp_utc < existing.ts) {
+          seenSlugs.set(s.title_slug, {
+            title: s.title,
+            title_slug: s.title_slug,
+            url: `https://leetcode.com/problems/${s.title_slug}/`,
+            lc_date: lcDate,
+            ts: s.timestamp_utc,
+          });
+        }
+      }
+    }
+
+    const firstTimeProblems = Array.from(seenSlugs.values());
+    const activeDays = new Set(firstTimeProblems.map((p) => p.lc_date));
+    const todayCount = firstTimeProblems.filter((p) => p.lc_date === todayDate).length;
+
+    const problems = firstTimeProblems
+      .sort((a, b) => b.ts - a.ts)
+      .map(({ title, title_slug, url, lc_date }) => ({ title, title_slug, url, lc_date }));
+
+    rawRows.push({
+      name: member.name,
+      username: member.username,
+      id_label: ids.join(" / "),
+      unique_count: problems.length,
+      active_days: activeDays.size,
+      today_unique_count: todayCount,
+      problems,
+    });
+  }
+
+  rawRows.sort((a, b) => {
+    if (b.unique_count !== a.unique_count) return b.unique_count - a.unique_count;
+    if (b.active_days !== a.active_days) return b.active_days - a.active_days;
+    return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+  });
+
+  return {
+    start_date: startDate,
+    end_date: endDate,
+    window_days: windowDays,
+    days_elapsed: daysElapsed,
+    days_remaining: daysRemaining,
+    entries: rawRows.map((row, idx) => ({ rank: idx + 1, ...row })),
+  };
+}
+
+export async function getCodeforcesContestsCached(
+  cohort: readonly CohortMember[]
+): Promise<CodeforcesContestLeaderboard[]> {
+  const store = trackerStore();
+  const cached = (await store.get("codeforces_contests_meta", { type: "json" })) as {
+    updated_at_ms?: number;
+    boards?: CodeforcesContestLeaderboard[];
+  } | null;
+
+  const ageMs = Date.now() - (cached?.updated_at_ms ?? 0);
+  if (cached?.boards && Array.isArray(cached.boards) && ageMs >= 0 && ageMs < 15 * 60 * 1000) {
+    return cached.boards;
+  }
+
+  const fresh = await fetchCodeforcesLeaderboards(cohort, 4);
+  if (fresh.length > 0) {
+    await store.setJSON("codeforces_contests_meta", {
+      updated_at_ms: Date.now(),
+      boards: fresh,
+    });
+    return fresh;
+  }
+  return cached?.boards ?? [];
 }
 
 export async function getRecentContestsMetaCached(): Promise<PastContestMeta[]> {
@@ -690,31 +870,39 @@ export async function getTodayCohortProgress() {
   );
 
   const store = trackerStore();
-  const [lastGlobalRefresh, pastContestsMeta, rawSnapshots, rawContests, rawAcSubs, rawAllSubs] =
-    await Promise.all([
-      getLastGlobalRefresh(),
-      getRecentContestsMetaCached(),
-      Promise.all(allIds.map((k) => getSnapshot(k, todayStr))),
-      Promise.all(allIds.map((k) => getContestProfile(k))),
-      Promise.all(
-        allIds.map(
-          (k) =>
-            store.get(`user_subs/${k}`, { type: "json" }) as Promise<Record<
-              string,
-              StoredSubmission
-            > | null>
-        )
-      ),
-      Promise.all(
-        allIds.map(
-          (k) =>
-            store.get(`user_all_subs/${k}`, { type: "json" }) as Promise<Record<
-              string,
-              RecentSubmissionRaw
-            > | null>
-        )
-      ),
-    ]);
+  const [
+    lastGlobalRefresh,
+    pastContestsMeta,
+    codeforcesLeaderboards,
+    rawSnapshots,
+    rawContests,
+    rawAcSubs,
+    rawAllSubs,
+  ] = await Promise.all([
+    getLastGlobalRefresh(),
+    getRecentContestsMetaCached(),
+    getCodeforcesContestsCached(FIXED_COHORT),
+    Promise.all(allIds.map((k) => getSnapshot(k, todayStr))),
+    Promise.all(allIds.map((k) => getContestProfile(k))),
+    Promise.all(
+      allIds.map(
+        (k) =>
+          store.get(`user_subs/${k}`, { type: "json" }) as Promise<Record<
+            string,
+            StoredSubmission
+          > | null>
+      )
+    ),
+    Promise.all(
+      allIds.map(
+        (k) =>
+          store.get(`user_all_subs/${k}`, { type: "json" }) as Promise<Record<
+            string,
+            RecentSubmissionRaw
+          > | null>
+      )
+    ),
+  ]);
 
   const snapsByKey = new Map<string, DailySnapshot | null>();
   const contestByKey = new Map<string, StoredContestProfile | null>();
@@ -853,6 +1041,24 @@ export async function getTodayCohortProgress() {
     allSubsByKey
   );
 
+  const thirtyDayUnique = buildThirtyDayUniqueLeaderboard(
+    FIXED_COHORT,
+    acSubsByKey,
+    THIRTY_DAY_START_DATE,
+    THIRTY_DAY_WINDOW_DAYS,
+    todayStr
+  );
+
+  const uniqueByName = new Map(thirtyDayUnique.entries.map((e) => [e.name, e]));
+  const enrichedRecords = records.map((r) => {
+    const u = uniqueByName.get(r.name);
+    return {
+      ...r,
+      unique_30d_count: u?.unique_count ?? 0,
+      unique_30d_active_days: u?.active_days ?? 0,
+    };
+  });
+
   return {
     ist_date: todayStr,
     target: DAILY_TARGET,
@@ -875,6 +1081,8 @@ export async function getTodayCohortProgress() {
       badged_count: badgedCount,
     },
     recent_contests_leaderboards: recentContestsLeaderboards,
-    records,
+    codeforces_contests_leaderboards: codeforcesLeaderboards,
+    thirty_day_unique: thirtyDayUnique,
+    records: enrichedRecords,
   };
 }
