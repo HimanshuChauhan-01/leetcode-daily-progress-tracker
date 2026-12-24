@@ -1,4 +1,7 @@
 .netlify/
+.vercel/
+.env.local
+api/_bundle/
 node_modules/
 __pycache__/
 *.pyc
@@ -6,3 +9,6 @@ __pycache__/
 data/participants.db
 .env
 sample_participants.csv
+
+.vercel
+.env*

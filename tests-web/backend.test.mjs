@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   buildCodeforcesLeaderboardFromRows,
+  buildCodeforcesProblemUrl,
 } from "../netlify/lib/codeforces.ts";
 import {
   COHORT_KEY_MAP,
@@ -22,6 +23,7 @@ import { fetchUserSubmissions } from "../netlify/lib/leetcode.ts";
 import {
   buildRecentContestLeaderboards,
   buildThirtyDayUniqueLeaderboard,
+  combinePlatformDailyCounts,
   pickBestContestProfile,
   pickBestSnapshot,
 } from "../netlify/lib/store.ts";
@@ -421,4 +423,76 @@ test("buildCodeforcesLeaderboardFromRows matches handles case-insensitively and 
   assert.equal(board.entries[0].problems_solved, 2);
   assert.equal(board.entries[1].name, "Alice");
   assert.equal(board.not_attended.length, 0);
+});
+
+test("combinePlatformDailyCounts combines LC + CF counts, tags platforms, and handles partial availability", () => {
+  const combinedHit = combinePlatformDailyCounts({
+    lcCount: 2,
+    cfCount: 1,
+    hasCfHandle: true,
+    target: 3,
+    lcProblems: [
+      {
+        title: "Two Sum",
+        title_slug: "two-sum",
+        url: "https://leetcode.com/problems/two-sum/",
+        timestamp_utc: 1000,
+        ist_time: "05:46:40",
+        accepted_attempts: 1,
+      },
+      {
+        title: "3Sum",
+        title_slug: "3sum",
+        url: "https://leetcode.com/problems/3sum/",
+        timestamp_utc: 2000,
+        ist_time: "06:03:20",
+        accepted_attempts: 1,
+      },
+    ],
+    cfProblems: [
+      {
+        title: "2293A - Watermelon",
+        title_slug: "2293-A",
+        url: buildCodeforcesProblemUrl(2293, "A"),
+        timestamp_utc: 2500,
+        ist_time: "06:11:40",
+        accepted_attempts: 1,
+        platform: "codeforces",
+      },
+    ],
+  });
+
+  assert.equal(combinedHit.questions_solved, 3);
+  assert.equal(combinedHit.lc_solved, 2);
+  assert.equal(combinedHit.cf_solved, 1);
+  assert.equal(combinedHit.status, "Completed");
+  assert.equal(combinedHit.solved_problems[0].platform, "codeforces");
+  assert.equal(combinedHit.solved_problems[1].platform, "leetcode");
+  assert.equal(combinedHit.solved_problems[0].url, "https://codeforces.com/problemset/problem/2293/A");
+
+  // Graceful fallback when CF has not synced yet or failed (null) while LC is fetched
+  const lcOnlyFallback = combinePlatformDailyCounts({
+    lcCount: 2,
+    cfCount: null,
+    hasCfHandle: true,
+    target: 3,
+  });
+  assert.equal(lcOnlyFallback.questions_solved, 2);
+  assert.equal(lcOnlyFallback.status, "Pending");
+
+  // Both platforms unavailable
+  const bothUnavailable = combinePlatformDailyCounts({
+    lcCount: null,
+    cfCount: null,
+    hasCfHandle: true,
+    target: 3,
+  });
+  assert.equal(bothUnavailable.questions_solved, null);
+  assert.equal(bothUnavailable.status, "Data Unavailable");
+
+  // Gym URL helper
+  assert.equal(
+    buildCodeforcesProblemUrl(105000, "B"),
+    "https://codeforces.com/gym/105000/problem/B"
+  );
 });

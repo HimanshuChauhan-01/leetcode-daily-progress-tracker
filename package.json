@@ -6,13 +6,18 @@
   "scripts": {
     "dev": "npx netlify-cli dev --offline",
     "typecheck": "tsc --noEmit",
+    "build:vercel": "npm run typecheck && esbuild netlify/lib/vercel-handlers.ts --bundle --platform=node --format=esm --packages=external --outfile=api/_bundle/handlers.mjs",
     "test": "node --experimental-strip-types --test tests-web/*.test.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "^8.1.0",
-    "@netlify/functions": "^3.1.0"
+    "@netlify/functions": "^3.1.0",
+    "@vercel/blob": "^3.0.1",
+    "@vercel/functions": "^4.0.8",
+    "@vercel/schedules": "^0.1.0"
   },
   "devDependencies": {
+    "esbuild": "^0.25.5",
     "typescript": "^5.7.0"
   }
 }

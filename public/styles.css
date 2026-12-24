@@ -807,6 +807,34 @@ table.data-table tbody tr:hover {
   color: var(--primary);
 }
 
+.problem-chip.cf-chip {
+  background: #EEF2FF;
+  border-color: #C7D2FE;
+  color: #3730A3;
+}
+
+.problem-chip.cf-chip:hover {
+  background: #E0E7FF;
+  border-color: #A5B4FC;
+  color: #312E81;
+}
+
+.chip-tag {
+  display: inline-block;
+  font-size: 0.65rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  margin-right: 0.3rem;
+  color: #4338CA;
+}
+
+.split-sub {
+  font-size: 0.7rem;
+  color: var(--muted);
+  margin-top: 0.14rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .more-chip {
   font-size: 0.74rem;
   font-weight: 600;

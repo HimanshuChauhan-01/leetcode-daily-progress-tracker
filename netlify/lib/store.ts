@@ -3,7 +3,6 @@
  * Supports dual LeetCode IDs per participant, selecting the best of the two for both daily solves and contest ranking.
  */
 
-import { getStore } from "@netlify/blobs";
 import {
   COHORT_KEY_MAP,
   DAILY_TARGET,
@@ -13,7 +12,9 @@ import {
 } from "./cohort.ts";
 import {
   fetchCodeforcesLeaderboards,
+  type CodeforcesAcceptedSubmission,
   type CodeforcesContestLeaderboard,
+  type FetchCodeforcesResult,
 } from "./codeforces.ts";
 import {
   getIstNowIso,
@@ -24,6 +25,12 @@ import {
   utcSecondsToLeetCodeDateStr,
 } from "./date.ts";
 import {
+  getCohortStateCache,
+  getTrackerStore,
+  invalidateCohortStateCache,
+  setCohortStateCache,
+} from "./kv-store.ts";
+import {
   RECENT_AC_LIMIT,
   fetchRecentContestsMeta,
   type ContestHistoryEntry,
@@ -32,8 +39,6 @@ import {
   type PastContestMeta,
   type RecentSubmissionRaw,
 } from "./leetcode.ts";
-
-const STORE_NAME = "leetcode-tracker-v1";
 
 export interface StoredSubmission {
   submission_id: string;
@@ -52,6 +57,7 @@ export interface SolvedProblem {
   timestamp_utc: number;
   ist_time: string;
   accepted_attempts: number;
+  platform?: "leetcode" | "codeforces";
 }
 
 export interface StoredContestProfile {
@@ -83,8 +89,20 @@ export interface DailySnapshot {
   last_attempt_ist: string;
 }
 
-function trackerStore() {
-  return getStore({ name: STORE_NAME, consistency: "strong" });
+export interface CfDailySnapshot {
+  handle_key: string;
+  ist_date: string;
+  handle_display: string;
+  distinct_count: number | null;
+  fetch_status: "ok" | "error" | "invalid_user";
+  error_message: string | null;
+  solved_problems: SolvedProblem[];
+  last_updated_ist: string | null;
+  last_attempt_ist: string;
+}
+
+export function trackerStore() {
+  return getTrackerStore();
 }
 
 export async function getLastGlobalRefresh(): Promise<string | null> {
@@ -96,6 +114,7 @@ export async function getLastGlobalRefresh(): Promise<string | null> {
 
 export async function setLastGlobalRefresh(isoTs: string = getIstNowIso()): Promise<string> {
   await trackerStore().setJSON("meta_today", { last_global_refresh_ist: isoTs });
+  await invalidateCohortStateCache();
   return isoTs;
 }
 
@@ -110,6 +129,21 @@ export async function getSnapshot(
 async function saveSnapshot(snapshot: DailySnapshot): Promise<void> {
   const key = `snapshot/${snapshot.ist_date}/${snapshot.username_key}`;
   await trackerStore().setJSON(key, snapshot);
+  await invalidateCohortStateCache();
+}
+
+export async function getCfSnapshot(
+  handleKey: string,
+  istDate: string
+): Promise<CfDailySnapshot | null> {
+  const key = `cf_snap/${istDate}/${handleKey.toLowerCase()}`;
+  return (await trackerStore().get(key, { type: "json" })) as CfDailySnapshot | null;
+}
+
+async function saveCfSnapshot(snapshot: CfDailySnapshot): Promise<void> {
+  const key = `cf_snap/${snapshot.ist_date}/${snapshot.handle_key}`;
+  await trackerStore().setJSON(key, snapshot);
+  await invalidateCohortStateCache();
 }
 
 export async function getContestProfile(
@@ -358,6 +392,208 @@ export async function applyFetchResult(
     error_message: incompleteNote,
     contest_ranking: result.contest_ranking,
   };
+}
+
+function deduplicateCfDaySubmissions(
+  subs: CodeforcesAcceptedSubmission[]
+): SolvedProblem[] {
+  const grouped = new Map<
+    string,
+    {
+      title: string;
+      problem_key: string;
+      url: string;
+      latestTs: number;
+      ist_time: string;
+      count: number;
+    }
+  >();
+
+  for (const s of subs) {
+    const existing = grouped.get(s.problem_key);
+    if (!existing) {
+      grouped.set(s.problem_key, {
+        title: s.title,
+        problem_key: s.problem_key,
+        url: s.url,
+        latestTs: s.timestamp_utc,
+        ist_time: utcSecondsToIstTimeStr(s.timestamp_utc),
+        count: 1,
+      });
+    } else {
+      existing.count += 1;
+      if (s.timestamp_utc > existing.latestTs) {
+        existing.latestTs = s.timestamp_utc;
+        existing.ist_time = utcSecondsToIstTimeStr(s.timestamp_utc);
+      }
+    }
+  }
+
+  return Array.from(grouped.values())
+    .sort((a, b) => b.latestTs - a.latestTs)
+    .map((g) => ({
+      title: g.title,
+      title_slug: g.problem_key,
+      url: g.url,
+      timestamp_utc: g.latestTs,
+      ist_time: g.ist_time,
+      accepted_attempts: g.count,
+      platform: "codeforces" as const,
+    }));
+}
+
+export async function applyCodeforcesFetchResult(
+  handle: string,
+  result: FetchCodeforcesResult,
+  istDate: string = getLeetCodeTodayStr()
+): Promise<{
+  handle: string;
+  ok: boolean;
+  preserved_cache: boolean;
+  distinct_count: number | null;
+  error_message: string | null;
+}> {
+  const cleaned = handle.trim();
+  const hkey = cleaned.toLowerCase();
+  const nowIso = getIstNowIso();
+
+  if (!result.ok) {
+    const existing = await getCfSnapshot(hkey, istDate);
+    if (existing && existing.distinct_count !== null && existing.fetch_status === "ok") {
+      const updated: CfDailySnapshot = {
+        ...existing,
+        error_message: `CF refresh failed (${result.error_message}); using cached CF data from ${existing.last_updated_ist}.`,
+        last_attempt_ist: nowIso,
+      };
+      await saveCfSnapshot(updated);
+      return {
+        handle: existing.handle_display,
+        ok: false,
+        preserved_cache: true,
+        distinct_count: existing.distinct_count,
+        error_message: result.error_message,
+      };
+    }
+
+    const failedSnap: CfDailySnapshot = {
+      handle_key: hkey,
+      ist_date: istDate,
+      handle_display: cleaned,
+      distinct_count: null,
+      fetch_status: result.error_type === "invalid_user" ? "invalid_user" : "error",
+      error_message: result.error_message ?? "Codeforces API fetch failed.",
+      solved_problems: [],
+      last_updated_ist: null,
+      last_attempt_ist: nowIso,
+    };
+    await saveCfSnapshot(failedSnap);
+    return {
+      handle: cleaned,
+      ok: false,
+      preserved_cache: false,
+      distinct_count: null,
+      error_message: result.error_message,
+    };
+  }
+
+  const daySubs = result.accepted_submissions.filter(
+    (s) => utcSecondsToLeetCodeDateStr(s.timestamp_utc) === istDate
+  );
+  const solvedProblems = deduplicateCfDaySubmissions(daySubs);
+  const distinctCount = solvedProblems.length;
+
+  const snap: CfDailySnapshot = {
+    handle_key: hkey,
+    ist_date: istDate,
+    handle_display: result.handle || cleaned,
+    distinct_count: distinctCount,
+    fetch_status: "ok",
+    error_message: null,
+    solved_problems: solvedProblems,
+    last_updated_ist: nowIso,
+    last_attempt_ist: nowIso,
+  };
+  await saveCfSnapshot(snap);
+
+  return {
+    handle: snap.handle_display,
+    ok: true,
+    preserved_cache: false,
+    distinct_count: distinctCount,
+    error_message: null,
+  };
+}
+
+export function combinePlatformDailyCounts(params: {
+  lcCount: number | null;
+  cfCount: number | null;
+  hasCfHandle: boolean;
+  lcProblems?: SolvedProblem[];
+  cfProblems?: SolvedProblem[];
+  target?: number;
+}): {
+  questions_solved: number | null;
+  lc_solved: number | null;
+  cf_solved: number | null;
+  status: "Completed" | "Pending" | "Data Unavailable";
+  solved_problems: SolvedProblem[];
+} {
+  const {
+    lcCount,
+    cfCount,
+    hasCfHandle,
+    lcProblems = [],
+    cfProblems = [],
+    target = DAILY_TARGET,
+  } = params;
+
+  const normalizedLc = lcProblems.map((p) => ({
+    ...p,
+    platform: p.platform ?? ("leetcode" as const),
+  }));
+  const normalizedCf = cfProblems.map((p) => ({
+    ...p,
+    platform: "codeforces" as const,
+  }));
+
+  if (lcCount === null && (!hasCfHandle || cfCount === null)) {
+    return {
+      questions_solved: null,
+      lc_solved: null,
+      cf_solved: hasCfHandle ? cfCount : 0,
+      status: "Data Unavailable",
+      solved_problems: [],
+    };
+  }
+
+  const resolvedLc = lcCount ?? 0;
+  const resolvedCf = hasCfHandle ? (cfCount ?? 0) : 0;
+  const total = resolvedLc + resolvedCf;
+  const solvedProblems = [...normalizedLc, ...normalizedCf].sort(
+    (a, b) => b.timestamp_utc - a.timestamp_utc
+  );
+
+  return {
+    questions_solved: total,
+    lc_solved: lcCount,
+    cf_solved: hasCfHandle ? cfCount : 0,
+    status: total >= target ? "Completed" : "Pending",
+    solved_problems: solvedProblems,
+  };
+}
+
+function latestIsoString(...values: Array<string | null | undefined>): string | null {
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const v of values) {
+    if (!v) continue;
+    const ms = Date.parse(v);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      best = v;
+    }
+  }
+  return best;
 }
 
 export function pickBestSnapshot(
@@ -863,10 +1099,16 @@ export function buildRecentContestLeaderboards(
     .slice(0, maxContests);
 }
 
-export async function getTodayCohortProgress() {
-  const todayStr = getLeetCodeTodayStr();
+async function computeTodayCohortProgress(todayStr: string) {
   const allIds = Array.from(
     new Set(FIXED_COHORT.flatMap((m) => getMemberUsernames(m).map((u) => u.toLowerCase())))
+  );
+  const allCfHandles = Array.from(
+    new Set(
+      FIXED_COHORT.map((m) => m.cf_handle?.trim().toLowerCase()).filter(
+        (h): h is string => Boolean(h)
+      )
+    )
   );
 
   const store = trackerStore();
@@ -875,6 +1117,7 @@ export async function getTodayCohortProgress() {
     pastContestsMeta,
     codeforcesLeaderboards,
     rawSnapshots,
+    rawCfSnapshots,
     rawContests,
     rawAcSubs,
     rawAllSubs,
@@ -883,6 +1126,7 @@ export async function getTodayCohortProgress() {
     getRecentContestsMetaCached(),
     getCodeforcesContestsCached(FIXED_COHORT),
     Promise.all(allIds.map((k) => getSnapshot(k, todayStr))),
+    Promise.all(allCfHandles.map((h) => getCfSnapshot(h, todayStr))),
     Promise.all(allIds.map((k) => getContestProfile(k))),
     Promise.all(
       allIds.map(
@@ -905,6 +1149,7 @@ export async function getTodayCohortProgress() {
   ]);
 
   const snapsByKey = new Map<string, DailySnapshot | null>();
+  const cfSnapsByKey = new Map<string, CfDailySnapshot | null>();
   const contestByKey = new Map<string, StoredContestProfile | null>();
   const acSubsByKey = new Map<string, Record<string, StoredSubmission> | null>();
   const allSubsByKey = new Map<string, Record<string, RecentSubmissionRaw> | null>();
@@ -913,6 +1158,9 @@ export async function getTodayCohortProgress() {
     contestByKey.set(k, rawContests[idx]);
     acSubsByKey.set(k, rawAcSubs[idx]);
     allSubsByKey.set(k, rawAllSubs[idx]);
+  });
+  allCfHandles.forEach((h, idx) => {
+    cfSnapsByKey.set(h, rawCfSnapshots[idx]);
   });
 
   let completedCount = 0;
@@ -930,6 +1178,9 @@ export async function getTodayCohortProgress() {
     if (!bestContest.allFetched) contestUnfetchedCount += 1;
 
     const snap = bestDaily.snapshot;
+    const cfHandle = member.cf_handle?.trim() || null;
+    const cfSnap = cfHandle ? (cfSnapsByKey.get(cfHandle.toLowerCase()) ?? null) : null;
+    if (cfHandle && !cfSnap) unfetchedCount += 1;
     const contest = bestContest.profile;
 
     const contestFields = {
@@ -945,8 +1196,21 @@ export async function getTodayCohortProgress() {
       contest_updated_ist: contest?.last_updated_ist ?? null,
     };
 
+    const combined = combinePlatformDailyCounts({
+      lcCount: snap?.distinct_count ?? null,
+      cfCount: cfSnap?.distinct_count ?? null,
+      hasCfHandle: Boolean(cfHandle),
+      lcProblems: snap?.solved_problems ?? [],
+      cfProblems: cfSnap?.solved_problems ?? [],
+      target: DAILY_TARGET,
+    });
+
     const ukey = member.username.toLowerCase();
-    if (!snap || snap.distinct_count === null) {
+    const combinedUpdatedIso = latestIsoString(snap?.last_updated_ist, cfSnap?.last_updated_ist);
+    const combinedAttemptIso = latestIsoString(snap?.last_attempt_ist, cfSnap?.last_attempt_ist);
+    const combinedError = snap?.error_message ?? cfSnap?.error_message ?? null;
+
+    if (combined.questions_solved === null) {
       unavailableCount += 1;
       return {
         name: member.name,
@@ -954,28 +1218,31 @@ export async function getTodayCohortProgress() {
         primary_username: member.username,
         alt_usernames: member.alt_usernames ?? [],
         username_key: ukey,
+        cf_handle: cfHandle,
+        cf_fetched: cfHandle ? Boolean(cfSnap) : true,
+        cf_last_attempt_ist: cfSnap?.last_attempt_ist ?? null,
+        cf_last_updated_ist: cfSnap?.last_updated_ist ?? null,
+        lc_solved: null as number | null,
+        cf_solved: cfHandle ? null : 0,
         questions_solved: null as number | null,
         target: DAILY_TARGET,
         status: "Data Unavailable" as const,
         fetch_status: snap?.fetch_status ?? "unfetched",
         is_incomplete: false,
         solved_problems: [] as SolvedProblem[],
-        last_updated_ist: snap?.last_updated_ist ?? null,
-        last_attempt_ist: snap?.last_attempt_ist ?? null,
+        last_updated_ist: combinedUpdatedIso,
+        last_attempt_ist: combinedAttemptIso,
         error_message:
-          snap?.error_message ??
-          `Not yet fetched for ${todayStr}. Fetching live data...`,
+          combinedError ?? `Not yet fetched for ${todayStr}. Fetching live data...`,
         ...contestFields,
       };
     }
 
-    const status: "Completed" | "Pending" =
-      snap.distinct_count >= DAILY_TARGET ? "Completed" : "Pending";
-
+    const status = combined.status as "Completed" | "Pending";
     if (status === "Completed") completedCount += 1;
     else pendingCount += 1;
 
-    if (snap.is_incomplete) incompleteCount += 1;
+    if (snap?.is_incomplete) incompleteCount += 1;
 
     return {
       name: member.name,
@@ -983,15 +1250,21 @@ export async function getTodayCohortProgress() {
       primary_username: member.username,
       alt_usernames: member.alt_usernames ?? [],
       username_key: ukey,
-      questions_solved: snap.distinct_count,
+      cf_handle: cfHandle,
+      cf_fetched: cfHandle ? Boolean(cfSnap) : true,
+      cf_last_attempt_ist: cfSnap?.last_attempt_ist ?? null,
+      cf_last_updated_ist: cfSnap?.last_updated_ist ?? null,
+      lc_solved: combined.lc_solved,
+      cf_solved: combined.cf_solved,
+      questions_solved: combined.questions_solved,
       target: DAILY_TARGET,
       status,
-      fetch_status: snap.fetch_status,
-      is_incomplete: snap.is_incomplete,
-      solved_problems: snap.solved_problems ?? [],
-      last_updated_ist: snap.last_updated_ist,
-      last_attempt_ist: snap.last_attempt_ist,
-      error_message: snap.error_message,
+      fetch_status: snap?.fetch_status ?? (cfSnap?.fetch_status === "ok" ? "ok" : "error"),
+      is_incomplete: Boolean(snap?.is_incomplete),
+      solved_problems: combined.solved_problems,
+      last_updated_ist: combinedUpdatedIso,
+      last_attempt_ist: combinedAttemptIso,
+      error_message: combinedError,
       ...contestFields,
     };
   });
@@ -1085,4 +1358,18 @@ export async function getTodayCohortProgress() {
     thirty_day_unique: thirtyDayUnique,
     records: enrichedRecords,
   };
+}
+
+export async function getTodayCohortProgress() {
+  const todayStr = getLeetCodeTodayStr();
+  const cached = await getCohortStateCache<Awaited<ReturnType<typeof computeTodayCohortProgress>>>(
+    todayStr
+  );
+  if (cached) {
+    return cached;
+  }
+
+  const fresh = await computeTodayCohortProgress(todayStr);
+  await setCohortStateCache(todayStr, fresh);
+  return fresh;
 }

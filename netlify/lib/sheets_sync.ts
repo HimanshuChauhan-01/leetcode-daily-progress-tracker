@@ -55,7 +55,8 @@ export async function pushDailyProgressToSheet(payload: {
   cf_rows?: SheetCodeforcesRow[];
 }): Promise<void> {
   const webhookUrl =
-    typeof Netlify !== "undefined" ? Netlify.env.get("GSHEETS_WEBHOOK_URL") : undefined;
+    (typeof Netlify !== "undefined" ? Netlify.env.get("GSHEETS_WEBHOOK_URL") : undefined) ??
+    process.env.GSHEETS_WEBHOOK_URL;
   if (!webhookUrl) return;
 
   const secret =

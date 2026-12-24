@@ -218,12 +218,16 @@ function renderPinnedStudent() {
   }
 
   const remaining = Math.max(0, rec.target - rec.questions_solved);
+  const split =
+    (rec.cf_solved ?? 0) > 0
+      ? ` (${rec.lc_solved ?? 0} LC + ${rec.cf_solved} CF)`
+      : "";
   const cue =
     rec.status === "Completed"
       ? rec.questions_solved > rec.target
-        ? `Target complete! (+${rec.questions_solved - rec.target} bonus today)`
-        : "Daily target complete!"
-      : `${remaining} more question${remaining === 1 ? "" : "s"} to hit today's target`;
+        ? `Target complete! (+${rec.questions_solved - rec.target} bonus today)${split}`
+        : `Daily target complete!${split}`
+      : `${remaining} more question${remaining === 1 ? "" : "s"} to hit today's target${split}`;
 
   const latestBoard = c.recent_contests_leaderboards?.[0];
   const latestEntry = latestBoard?.entries?.find((e) => e.name === rec.name);
@@ -343,6 +347,11 @@ function renderProgressTable() {
     return;
   }
 
+  const formatSplit = (r) =>
+    r.questions_solved !== null && (r.cf_solved ?? 0) > 0
+      ? `${r.lc_solved ?? 0} LC + ${r.cf_solved} CF`
+      : "";
+
   const buildSolvedHtml = (r) => {
     if (r.status === "Data Unavailable") {
       return `<span class="muted-label">${escapeHtml(r.error_message || "Data unavailable")}</span>`;
@@ -353,10 +362,13 @@ function renderProgressTable() {
     const maxShow = 4;
     const chips = r.solved_problems
       .slice(0, maxShow)
-      .map(
-        (p) =>
-          `<a class="problem-chip" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" title="Solved at ${escapeHtml(p.ist_time)} IST">${escapeHtml(p.title)}</a>`
-      )
+      .map((p) => {
+        const isCf = p.platform === "codeforces";
+        const chipCls = isCf ? "problem-chip cf-chip" : "problem-chip";
+        const prefix = isCf ? `<span class="chip-tag">CF</span>` : "";
+        const platformLabel = isCf ? "Codeforces" : "LeetCode";
+        return `<a class="${chipCls}" href="${escapeHtml(p.url)}" target="_blank" rel="noopener noreferrer" title="Solved on ${platformLabel} at ${escapeHtml(p.ist_time)} IST">${prefix}${escapeHtml(p.title)}</a>`;
+      })
       .join("");
     const extra =
       r.solved_problems.length > maxShow
@@ -373,6 +385,8 @@ function renderProgressTable() {
     .map((r, idx) => {
       const profileUrl = `https://leetcode.com/u/${encodeURIComponent(r.username)}/`;
       const solvedText = r.questions_solved === null ? "N/A" : `${r.questions_solved}/${r.target}`;
+      const splitText = formatSplit(r);
+      const splitHtml = splitText ? `<div class="split-sub">${escapeHtml(splitText)}</div>` : "";
       const solvedCol = buildSolvedHtml(r);
       const displayName = r.name || r.username;
       const fullIst = formatIstDisplay(r.last_updated_ist);
@@ -380,7 +394,7 @@ function renderProgressTable() {
         <tr>
           <td class="num-cell" style="color: var(--muted);">${idx + 1}</td>
           <td><a class="user-link" href="${profileUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(displayName)}</a></td>
-          <td class="num-cell"><div class="solved-cell">${miniBarsHtml(r.questions_solved, r.target)}<strong>${solvedText}</strong></div></td>
+          <td class="num-cell"><div class="solved-cell">${miniBarsHtml(r.questions_solved, r.target)}<strong>${solvedText}</strong></div>${splitHtml}</td>
           <td>${statusBadgeHtml(r.status, r.is_incomplete)}</td>
           <td>${solvedCol}</td>
           <td class="muted-label" style="white-space:nowrap;" title="${escapeHtml(fullIst)}">${escapeHtml(formatCompactTime(r.last_updated_ist))}</td>
@@ -410,6 +424,8 @@ function renderProgressTable() {
       const profileUrl = `https://leetcode.com/u/${encodeURIComponent(r.username)}/`;
       const solvedText =
         r.questions_solved === null ? "N/A" : `${r.questions_solved}/${r.target}`;
+      const splitText = formatSplit(r);
+      const splitBadge = splitText ? ` · ${escapeHtml(splitText)}` : "";
       const displayName = r.name || r.username;
       const noteHtml =
         r.status === "Data Unavailable" || r.error_message
@@ -428,7 +444,7 @@ function renderProgressTable() {
             </div>
           </div>
           ${noteHtml}
-          <div class="mobile-card-foot">Updated: ${escapeHtml(formatIstDisplay(r.last_updated_ist))}</div>
+          <div class="mobile-card-foot">Updated: ${escapeHtml(formatIstDisplay(r.last_updated_ist))}${splitBadge}</div>
         </div>
       `;
     })
@@ -1033,9 +1049,16 @@ function getUsersNeedingSync(cohort) {
   const now = Date.now();
   return cohort.records.filter((r) => {
     if (r.fetch_status === "unfetched" || !r.contest_fetched) return true;
+    if (r.cf_handle && !r.cf_fetched) return true;
     if (!r.last_attempt_ist) return true;
     const ageMs = now - Date.parse(r.last_attempt_ist);
-    return Number.isFinite(ageMs) && ageMs >= STALE_AUTO_SYNC_MS;
+    if (Number.isFinite(ageMs) && ageMs >= STALE_AUTO_SYNC_MS) return true;
+    if (r.cf_handle) {
+      if (!r.cf_last_attempt_ist) return true;
+      const cfAgeMs = now - Date.parse(r.cf_last_attempt_ist);
+      if (Number.isFinite(cfAgeMs) && cfAgeMs >= STALE_AUTO_SYNC_MS) return true;
+    }
+    return false;
   });
 }
 
@@ -1050,7 +1073,7 @@ async function autoSyncStaleUsers(targets) {
       const uname = targets[i].username;
       const displayName = targets[i].name || uname;
       const pct = Math.round(((i + 1) / targets.length) * 100);
-      $("refreshProgressText").textContent = `Syncing live LeetCode data for ${displayName}...`;
+      $("refreshProgressText").textContent = `Syncing live LC & CF data for ${displayName}...`;
       $("refreshProgressCount").textContent = `${i + 1}/${targets.length}`;
       $("refreshProgressFill").style.width = `${pct}%`;
 
@@ -1067,7 +1090,7 @@ async function autoSyncStaleUsers(targets) {
       }
 
       if (i < targets.length - 1) {
-        await new Promise((resolve) => setTimeout(resolve, 350));
+        await new Promise((resolve) => setTimeout(resolve, 550));
       }
     }
 
