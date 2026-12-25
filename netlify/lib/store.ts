@@ -288,29 +288,35 @@ export async function applyFetchResult(
   const subsKey = `user_subs/${ukey}`;
   const allSubsKey = `user_all_subs/${ukey}`;
   const lifetimeKey = `user_lifetime/${ukey}`;
-  const [storedMapRaw, storedAllRaw, prevLifetimeRaw] = await Promise.all([
-    store.get(subsKey, { type: "json" }),
-    store.get(allSubsKey, { type: "json" }),
-    store.get(lifetimeKey, { type: "json" }),
-  ]);
-  const storedMap = (storedMapRaw as Record<string, StoredSubmission> | null) ?? {};
-  const storedAllMap = (storedAllRaw as Record<string, RecentSubmissionRaw> | null) ?? {};
-  const prevLifetime = prevLifetimeRaw as {
+  const contestKey = `contest/${ukey}`;
+  const loaded = await store.getManyJson([subsKey, allSubsKey, lifetimeKey, contestKey]);
+  const storedMap = { ...((loaded.get(subsKey) as Record<string, StoredSubmission> | null) ?? {}) };
+  const storedAllMap = {
+    ...((loaded.get(allSubsKey) as Record<string, RecentSubmissionRaw> | null) ?? {}),
+  };
+  const prevLifetime = loaded.get(lifetimeKey) as {
     last_total?: number | null;
     last_checked_utc?: number;
   } | null;
+  const prevContest = loaded.get(contestKey) as StoredContestProfile | null;
 
   const noLifetimeIncrease =
     result.lifetime_solved !== null &&
     typeof prevLifetime?.last_total === "number" &&
     result.lifetime_solved <= prevLifetime.last_total;
 
+  let subsChanged = false;
   for (const s of result.recent_ac_submissions) {
     const existing = storedMap[s.submission_id];
     const isNewSincePrevCheck =
       !existing &&
       typeof prevLifetime?.last_checked_utc === "number" &&
       s.timestamp_utc > prevLifetime.last_checked_utc;
+    const nextRepeat =
+      existing?.is_repeat || (noLifetimeIncrease && isNewSincePrevCheck ? true : undefined);
+    if (!existing || existing.is_repeat !== nextRepeat) {
+      subsChanged = true;
+    }
 
     storedMap[s.submission_id] = {
       submission_id: s.submission_id,
@@ -319,10 +325,15 @@ export async function applyFetchResult(
       timestamp_utc: s.timestamp_utc,
       ist_date: utcSecondsToLeetCodeDateStr(s.timestamp_utc),
       ist_time: utcSecondsToIstTimeStr(s.timestamp_utc),
-      is_repeat: existing?.is_repeat || (noLifetimeIncrease && isNewSincePrevCheck ? true : undefined),
+      is_repeat: nextRepeat,
     };
   }
+
+  let allSubsChanged = false;
   for (const s of result.recent_submissions ?? []) {
+    if (!storedAllMap[s.submission_id]) {
+      allSubsChanged = true;
+    }
     storedAllMap[s.submission_id] = s;
   }
   // Keep latest 120 raw submissions to cap blob size
@@ -335,17 +346,37 @@ export async function applyFetchResult(
     result.recent_ac_submissions.length > 0
       ? Math.max(...result.recent_ac_submissions.map((s) => s.timestamp_utc))
       : Math.floor(Date.now() / 1000);
+  const nextCheckedUtc = Math.max(prevLifetime?.last_checked_utc ?? 0, latestTs);
+  const lifetimeChanged =
+    result.lifetime_solved !== null &&
+    (!prevLifetime ||
+      prevLifetime.last_total !== result.lifetime_solved ||
+      nextCheckedUtc !== (prevLifetime.last_checked_utc ?? 0));
+
+  const recentList = result.recent_contests ?? [];
+  const cInfo = result.contest_ranking;
+  const contestChanged =
+    !prevContest ||
+    !prevContest.fetched ||
+    prevContest.rating !== (cInfo?.rating ?? null) ||
+    prevContest.attended_contests !== (cInfo?.attended_contests ?? 0) ||
+    prevContest.global_ranking !== (cInfo?.global_ranking ?? null) ||
+    (prevContest.recent_contests?.length ?? 0) !== recentList.length ||
+    (prevContest.recent_contests?.[0]?.title ?? null) !==
+      (recentList[0]?.title ?? null);
 
   await Promise.all([
-    store.setJSON(subsKey, storedMap),
-    store.setJSON(allSubsKey, prunedAllMap),
-    result.lifetime_solved !== null
+    subsChanged ? store.setJSON(subsKey, storedMap) : Promise.resolve(),
+    allSubsChanged ? store.setJSON(allSubsKey, prunedAllMap) : Promise.resolve(),
+    lifetimeChanged
       ? store.setJSON(lifetimeKey, {
           last_total: result.lifetime_solved,
-          last_checked_utc: Math.max(prevLifetime?.last_checked_utc ?? 0, latestTs),
+          last_checked_utc: nextCheckedUtc,
         })
       : Promise.resolve(),
-    saveContestProfile(ukey, result.contest_ranking, result.recent_contests ?? [], nowIso),
+    contestChanged
+      ? saveContestProfile(ukey, cInfo, recentList, nowIso)
+      : Promise.resolve(),
   ]);
 
   const daySubs = Object.values(storedMap).filter(
@@ -1112,55 +1143,55 @@ async function computeTodayCohortProgress(todayStr: string) {
   );
 
   const store = trackerStore();
-  const [
-    lastGlobalRefresh,
-    pastContestsMeta,
-    codeforcesLeaderboards,
-    rawSnapshots,
-    rawCfSnapshots,
-    rawContests,
-    rawAcSubs,
-    rawAllSubs,
-  ] = await Promise.all([
-    getLastGlobalRefresh(),
+  const snapKeys = allIds.map((k) => `snapshot/${todayStr}/${k}`);
+  const cfSnapKeys = allCfHandles.map((h) => `cf_snap/${todayStr}/${h}`);
+  const contestKeys = allIds.map((k) => `contest/${k}`);
+  const acSubKeys = allIds.map((k) => `user_subs/${k}`);
+  const allSubKeys = allIds.map((k) => `user_all_subs/${k}`);
+
+  const [prefetched, pastContestsMeta, codeforcesLeaderboards] = await Promise.all([
+    store.getManyJson([
+      "meta_today",
+      ...snapKeys,
+      ...cfSnapKeys,
+      ...contestKeys,
+      ...acSubKeys,
+      ...allSubKeys,
+    ]),
     getRecentContestsMetaCached(),
     getCodeforcesContestsCached(FIXED_COHORT),
-    Promise.all(allIds.map((k) => getSnapshot(k, todayStr))),
-    Promise.all(allCfHandles.map((h) => getCfSnapshot(h, todayStr))),
-    Promise.all(allIds.map((k) => getContestProfile(k))),
-    Promise.all(
-      allIds.map(
-        (k) =>
-          store.get(`user_subs/${k}`, { type: "json" }) as Promise<Record<
-            string,
-            StoredSubmission
-          > | null>
-      )
-    ),
-    Promise.all(
-      allIds.map(
-        (k) =>
-          store.get(`user_all_subs/${k}`, { type: "json" }) as Promise<Record<
-            string,
-            RecentSubmissionRaw
-          > | null>
-      )
-    ),
   ]);
+
+  const metaToday = prefetched.get("meta_today") as {
+    last_global_refresh_ist?: string | null;
+  } | null;
+  const lastGlobalRefresh = metaToday?.last_global_refresh_ist ?? null;
 
   const snapsByKey = new Map<string, DailySnapshot | null>();
   const cfSnapsByKey = new Map<string, CfDailySnapshot | null>();
   const contestByKey = new Map<string, StoredContestProfile | null>();
   const acSubsByKey = new Map<string, Record<string, StoredSubmission> | null>();
   const allSubsByKey = new Map<string, Record<string, RecentSubmissionRaw> | null>();
-  allIds.forEach((k, idx) => {
-    snapsByKey.set(k, rawSnapshots[idx]);
-    contestByKey.set(k, rawContests[idx]);
-    acSubsByKey.set(k, rawAcSubs[idx]);
-    allSubsByKey.set(k, rawAllSubs[idx]);
+  allIds.forEach((k) => {
+    snapsByKey.set(k, (prefetched.get(`snapshot/${todayStr}/${k}`) as DailySnapshot | null) ?? null);
+    contestByKey.set(
+      k,
+      (prefetched.get(`contest/${k}`) as StoredContestProfile | null) ?? null
+    );
+    acSubsByKey.set(
+      k,
+      (prefetched.get(`user_subs/${k}`) as Record<string, StoredSubmission> | null) ?? null
+    );
+    allSubsByKey.set(
+      k,
+      (prefetched.get(`user_all_subs/${k}`) as Record<string, RecentSubmissionRaw> | null) ?? null
+    );
   });
-  allCfHandles.forEach((h, idx) => {
-    cfSnapsByKey.set(h, rawCfSnapshots[idx]);
+  allCfHandles.forEach((h) => {
+    cfSnapsByKey.set(
+      h,
+      (prefetched.get(`cf_snap/${todayStr}/${h}`) as CfDailySnapshot | null) ?? null
+    );
   });
 
   let completedCount = 0;

@@ -23,12 +23,13 @@ import {
   combinePlatformDailyCounts,
   getCfSnapshot,
   getCodeforcesContestsCached,
-  getContestProfile,
   getRecentContestsMetaCached,
-  getSnapshot,
   pickBestSnapshot,
   setLastGlobalRefresh,
   trackerStore,
+  type CfDailySnapshot,
+  type DailySnapshot,
+  type StoredContestProfile,
   type StoredSubmission,
 } from "./store.ts";
 
@@ -99,40 +100,36 @@ export async function runScheduledCohortSync(): Promise<{
     }
   }
 
-  const [pastContestsMeta, snaps, cfSnaps, contests] = await Promise.all([
-    getRecentContestsMetaCached(),
-    Promise.all(allIds.map((u) => getSnapshot(u.toLowerCase(), todayStr))),
-    Promise.all(allCfHandles.map((h) => getCfSnapshot(h.toLowerCase(), todayStr))),
-    Promise.all(allIds.map((u) => getContestProfile(u.toLowerCase()))),
-  ]);
-
-  const snapMap = new Map(allIds.map((u, idx) => [u.toLowerCase(), snaps[idx]]));
-  const cfSnapMap = new Map(allCfHandles.map((h, idx) => [h.toLowerCase(), cfSnaps[idx]]));
-  const contestMap = new Map(allIds.map((u, idx) => [u.toLowerCase(), contests[idx]]));
-
   const store = trackerStore();
-  const [rawAcSubs, rawAllSubs] = await Promise.all([
-    Promise.all(
-      allIds.map(
-        (u) =>
-          store.get(`user_subs/${u.toLowerCase()}`, { type: "json" }) as Promise<Record<
-            string,
-            StoredSubmission
-          > | null>
-      )
-    ),
-    Promise.all(
-      allIds.map(
-        (u) =>
-          store.get(`user_all_subs/${u.toLowerCase()}`, { type: "json" }) as Promise<Record<
-            string,
-            RecentSubmissionRaw
-          > | null>
-      )
-    ),
+  const lcKeys = allIds.map((u) => u.toLowerCase());
+  const cfKeys = allCfHandles.map((h) => h.toLowerCase());
+
+  const [pastContestsMeta, prefetched] = await Promise.all([
+    getRecentContestsMetaCached(),
+    store.getManyJson([
+      ...lcKeys.map((k) => `snapshot/${todayStr}/${k}`),
+      ...cfKeys.map((h) => `cf_snap/${todayStr}/${h}`),
+      ...lcKeys.map((k) => `contest/${k}`),
+      ...lcKeys.map((k) => `user_subs/${k}`),
+      ...lcKeys.map((k) => `user_all_subs/${k}`),
+    ]),
   ]);
-  const acSubsByKey = new Map(allIds.map((u, idx) => [u.toLowerCase(), rawAcSubs[idx]]));
-  const allSubsByKey = new Map(allIds.map((u, idx) => [u.toLowerCase(), rawAllSubs[idx]]));
+
+  const snapMap = new Map(
+    lcKeys.map((k) => [k, (prefetched.get(`snapshot/${todayStr}/${k}`) as DailySnapshot | null) ?? null])
+  );
+  const cfSnapMap = new Map(
+    cfKeys.map((h) => [h, (prefetched.get(`cf_snap/${todayStr}/${h}`) as CfDailySnapshot | null) ?? null])
+  );
+  const contestMap = new Map(
+    lcKeys.map((k) => [k, (prefetched.get(`contest/${k}`) as StoredContestProfile | null) ?? null])
+  );
+  const acSubsByKey = new Map(
+    lcKeys.map((k) => [k, (prefetched.get(`user_subs/${k}`) as Record<string, StoredSubmission> | null) ?? null])
+  );
+  const allSubsByKey = new Map(
+    lcKeys.map((k) => [k, (prefetched.get(`user_all_subs/${k}`) as Record<string, RecentSubmissionRaw> | null) ?? null])
+  );
 
   const sheetRows: SheetSyncRow[] = FIXED_COHORT.map((member) => {
     const bestDaily = pickBestSnapshot(member, snapMap);
