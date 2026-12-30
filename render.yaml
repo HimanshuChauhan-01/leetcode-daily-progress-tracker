@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: leetcode-cohort-backend
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install && npm run build:backend
+    startCommand: npm run start:backend
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: COHORT_CSV_B64
+        sync: false
+      - key: KV_REST_API_URL
+        sync: false
+      - key: KV_REST_API_TOKEN
+        sync: false
+      - key: GSHEETS_WEBHOOK_URL
+        sync: false
+      - key: ALLOWED_ORIGIN
+        value: https://leetcode-daily-tracker-2026.vercel.app

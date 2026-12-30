@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["netlify/**/*.mts", "netlify/**/*.ts"]
+  "include": ["netlify/**/*.mts", "netlify/**/*.ts", "backend/**/*.ts"]
 }

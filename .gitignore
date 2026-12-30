@@ -2,6 +2,8 @@
 .vercel/
 .env.local
 api/_bundle/
+backend/dist/
+frontend/dist/
 node_modules/
 __pycache__/
 *.pyc
@@ -11,4 +13,6 @@ data/participants.db
 sample_participants.csv
 
 .vercel
+.env*
+
 .env*

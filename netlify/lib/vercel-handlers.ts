@@ -9,7 +9,7 @@ export async function handleStateGet(): Promise<Response> {
     const cohort = await getTodayCohortProgress();
     metric("tracker.state.duration_ms", Date.now() - startedAt, { outcome: "ok" });
     metric("tracker.state.requests", 1, { outcome: "ok" });
-    return Response.json(cohort);
+    return Response.json({ ...cohort, api_source: "vercel" });
   } catch (err) {
     console.error("Failed to load today's cohort progress", err);
     metric("tracker.state.duration_ms", Date.now() - startedAt, { outcome: "error" });
