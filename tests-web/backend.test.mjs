@@ -21,11 +21,14 @@ import {
 } from "../src/lib/date.ts";
 import { fetchUserSubmissions } from "../src/lib/leetcode.ts";
 import {
+  applyCodeforcesFetchResult,
   buildRecentContestLeaderboards,
   buildThirtyDayUniqueLeaderboard,
   combinePlatformDailyCounts,
+  getTodayCohortProgress,
   pickBestContestProfile,
   pickBestSnapshot,
+  publishTodayCohortSnapshot,
 } from "../src/lib/store.ts";
 
 test("parseCohortCsv and FIXED_COHORT parse four-column Name,ID,AltID,CF CSV", () => {
@@ -495,4 +498,40 @@ test("combinePlatformDailyCounts combines LC + CF counts, tags platforms, and ha
     buildCodeforcesProblemUrl(105000, "B"),
     "https://codeforces.com/gym/105000/problem/B"
   );
+});
+
+test("getTodayCohortProgress serves frozen 15-minute published snapshot between syncs", async () => {
+  const firstMember = FIXED_COHORT.find((m) => m.cf_handle);
+  assert.ok(firstMember && firstMember.cf_handle);
+
+  const initialPublished = await publishTodayCohortSnapshot();
+  const nowUtcSec = Math.floor(Date.now() / 1000);
+
+  // Simulate a mid-cycle single-user update without re-publishing
+  await applyCodeforcesFetchResult(firstMember.cf_handle, {
+    ok: true,
+    handle: firstMember.cf_handle,
+    accepted_submissions: [
+      {
+        submission_id: "999999999",
+        problem_key: "2299-A",
+        title: "2299A - Test Problem",
+        url: "https://codeforces.com/problemset/problem/2299/A",
+        timestamp_utc: nowUtcSec,
+      },
+    ],
+    error_type: null,
+    error_message: null,
+  });
+
+  // Visitors still see identical frozen snapshot until next publishTodayCohortSnapshot()
+  const betweenSyncs = await getTodayCohortProgress();
+  const recBefore = betweenSyncs.records.find((r) => r.name === firstMember.name);
+  const recInitial = initialPublished.records.find((r) => r.name === firstMember.name);
+  assert.equal(recBefore?.questions_solved, recInitial?.questions_solved);
+
+  // Publishing at the end of the 15-min cycle updates all visitors together
+  const republished = await publishTodayCohortSnapshot();
+  const recAfter = republished.records.find((r) => r.name === firstMember.name);
+  assert.equal(recAfter?.cf_solved, 1);
 });

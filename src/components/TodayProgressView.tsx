@@ -85,11 +85,6 @@ export const TodayProgressView: React.FC<{ cohort: CohortState }> = ({ cohort })
   }, [cohort.records, search, sortKey, statusFilter]);
 
   const notices: string[] = [];
-  if (cohort.unfetched_count > 0 || cohort.contest_unfetched_count > 0) {
-    notices.push(
-      `Live background sync is fetching remaining LeetCode & Codeforces handles for ${cohort.ist_date}.`
-    );
-  }
   if (cohort.summary.incomplete_count > 0) {
     notices.push(
       `${cohort.summary.incomplete_count} participant(s) reached LeetCode's 20-submission API ceiling today (20+ Cap).`

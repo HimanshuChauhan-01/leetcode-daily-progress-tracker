@@ -114,7 +114,6 @@ export async function getLastGlobalRefresh(): Promise<string | null> {
 
 export async function setLastGlobalRefresh(isoTs: string = getIstNowIso()): Promise<string> {
   await trackerStore().setJSON("meta_today", { last_global_refresh_ist: isoTs });
-  await invalidateCohortStateCache();
   return isoTs;
 }
 
@@ -129,7 +128,6 @@ export async function getSnapshot(
 async function saveSnapshot(snapshot: DailySnapshot): Promise<void> {
   const key = `snapshot/${snapshot.ist_date}/${snapshot.username_key}`;
   await trackerStore().setJSON(key, snapshot);
-  await invalidateCohortStateCache();
 }
 
 export async function getCfSnapshot(
@@ -143,7 +141,6 @@ export async function getCfSnapshot(
 async function saveCfSnapshot(snapshot: CfDailySnapshot): Promise<void> {
   const key = `cf_snap/${snapshot.ist_date}/${snapshot.handle_key}`;
   await trackerStore().setJSON(key, snapshot);
-  await invalidateCohortStateCache();
 }
 
 export async function getContestProfile(
@@ -1391,6 +1388,18 @@ async function computeTodayCohortProgress(todayStr: string) {
   };
 }
 
+const PUBLISHED_STATE_PREFIX = "published_state";
+
+export async function publishTodayCohortSnapshot(
+  todayStr: string = getLeetCodeTodayStr()
+) {
+  const snapshot = await computeTodayCohortProgress(todayStr);
+  await trackerStore().setJSON(`${PUBLISHED_STATE_PREFIX}/${todayStr}`, snapshot);
+  await invalidateCohortStateCache();
+  await setCohortStateCache(todayStr, snapshot, 15 * 60);
+  return snapshot;
+}
+
 export async function getTodayCohortProgress() {
   const todayStr = getLeetCodeTodayStr();
   const cached = await getCohortStateCache<Awaited<ReturnType<typeof computeTodayCohortProgress>>>(
@@ -1400,7 +1409,18 @@ export async function getTodayCohortProgress() {
     return cached;
   }
 
+  // Always serve the single shared 15-minute published snapshot when available
+  // so every user sees identical data with zero mid-sync updates.
+  const published = (await trackerStore().get(`${PUBLISHED_STATE_PREFIX}/${todayStr}`, {
+    type: "json",
+  })) as Awaited<ReturnType<typeof computeTodayCohortProgress>> | null;
+  if (published) {
+    await setCohortStateCache(todayStr, published, 15 * 60);
+    return published;
+  }
+
+  // Initial UTC-day fallback before the first 15-minute cron publish completes
   const fresh = await computeTodayCohortProgress(todayStr);
-  await setCohortStateCache(todayStr, fresh);
+  await setCohortStateCache(todayStr, fresh, 30);
   return fresh;
 }

@@ -54,7 +54,7 @@ export const AnalyticsPanel: React.FC<{ cohort: CohortState }> = ({ cohort }) =>
     <section className="panel">
       <div className="row-between">
         <h2>Today's Analytics</h2>
-        <span className="muted-label">Auto-updates every 60s</span>
+        <span className="muted-label">Synced every 15 min</span>
       </div>
 
       <div className="overall-bar-card">

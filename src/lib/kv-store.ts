@@ -15,7 +15,7 @@ export interface JsonKvStore {
 
 const REDIS_HASH_KEY = "tracker:kv:v1";
 const VERCEL_KV_TTL_SECONDS = 6 * 3600;
-const COHORT_STATE_TTL_SECONDS = 45;
+const COHORT_STATE_TTL_SECONDS = 15 * 60;
 
 const memoryKvFallback = new Map<string, unknown>();
 let cachedRedisClient: Redis | null = null;

@@ -25,6 +25,7 @@ import {
   getCodeforcesContestsCached,
   getRecentContestsMetaCached,
   pickBestSnapshot,
+  publishTodayCohortSnapshot,
   setLastGlobalRefresh,
   trackerStore,
   type CfDailySnapshot,
@@ -68,11 +69,8 @@ export async function runScheduledCohortSync(): Promise<{
     }
   }
 
-  const nowIso = getIstNowIso();
-  await setLastGlobalRefresh(nowIso);
-
-  // Sequentially refresh up to 15 oldest/unfetched Codeforces handles (500ms apart)
-  // to stay well under Codeforces API rate limits and function timeout budgets.
+  // Sequentially refresh all Codeforces handles (500ms apart) so every cohort member
+  // updates once per 15-minute cycle without exceeding Codeforces rate limits.
   const allCfHandles = Array.from(
     new Set(
       FIXED_COHORT.map((m) => m.cf_handle?.trim()).filter((h): h is string => Boolean(h))
@@ -89,8 +87,7 @@ export async function runScheduledCohortSync(): Promise<{
       const aMs = a.snap?.last_attempt_ist ? Date.parse(a.snap.last_attempt_ist) : 0;
       const bMs = b.snap?.last_attempt_ist ? Date.parse(b.snap.last_attempt_ist) : 0;
       return (Number.isFinite(aMs) ? aMs : 0) - (Number.isFinite(bMs) ? bMs : 0);
-    })
-    .slice(0, 15);
+    });
 
   for (let i = 0; i < prioritizedCfHandles.length; i++) {
     const cfRes = await fetchCodeforcesUserSubmissions(prioritizedCfHandles[i].handle);
@@ -99,6 +96,10 @@ export async function runScheduledCohortSync(): Promise<{
       await sleep(500);
     }
   }
+
+  const publishedAtIso = getIstNowIso();
+  await setLastGlobalRefresh(publishedAtIso);
+  await publishTodayCohortSnapshot(todayStr);
 
   const store = trackerStore();
   const lcKeys = allIds.map((u) => u.toLowerCase());
@@ -240,7 +241,7 @@ export async function runScheduledCohortSync(): Promise<{
   await pushDailyProgressToSheet({
     ist_date: todayStr,
     target: DAILY_TARGET,
-    last_updated_ist: nowIso,
+    last_updated_ist: publishedAtIso,
     rows: sheetRows,
     contest_title: latestBoard?.title ?? null,
     contest_rows: contestRows,
