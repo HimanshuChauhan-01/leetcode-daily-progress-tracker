@@ -2,6 +2,7 @@
 .vercel/
 .next/
 next-env.d.ts
+*.tsbuildinfo
 .env.local
 node_modules/
 __pycache__/
