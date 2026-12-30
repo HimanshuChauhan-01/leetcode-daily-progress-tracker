@@ -5,28 +5,28 @@ import test from "node:test";
 import {
   buildCodeforcesLeaderboardFromRows,
   buildCodeforcesProblemUrl,
-} from "../netlify/lib/codeforces.ts";
+} from "../src/lib/codeforces.ts";
 import {
   COHORT_KEY_MAP,
   DAILY_TARGET,
   FIXED_COHORT,
   FIXED_COHORT_USERNAMES,
   parseCohortCsv,
-} from "../netlify/lib/cohort.ts";
+} from "../src/lib/cohort.ts";
 import {
   getIstDayBoundsUtc,
   getLeetCodeDayBoundsUtc,
   utcSecondsToIstDateStr,
   utcSecondsToLeetCodeDateStr,
-} from "../netlify/lib/date.ts";
-import { fetchUserSubmissions } from "../netlify/lib/leetcode.ts";
+} from "../src/lib/date.ts";
+import { fetchUserSubmissions } from "../src/lib/leetcode.ts";
 import {
   buildRecentContestLeaderboards,
   buildThirtyDayUniqueLeaderboard,
   combinePlatformDailyCounts,
   pickBestContestProfile,
   pickBestSnapshot,
-} from "../netlify/lib/store.ts";
+} from "../src/lib/store.ts";
 
 test("parseCohortCsv and FIXED_COHORT parse four-column Name,ID,AltID,CF CSV", () => {
   const sampleParsed = parseCohortCsv(
